@@ -260,3 +260,91 @@ it('should drop component-like root props from frontmatter', () => {
   expect(validateProps('div', { as: { template: 'x' }, config: { nested: [{ extends: {} }] }, id: 'root', items: [{ label: 'a' }] }))
     .toEqual({ id: 'root', items: [{ label: 'a' }] })
 })
+
+it('should drop v-bind object spread props with XSS payloads', async () => {
+  const payloads = [
+    `{"innerHTML":"<img src=x onerror=alert(1)>"}`,
+    `{"onerror":"alert(1)"}`,
+    `{"src":"javascript:alert(1)"}`,
+    `{"srcdoc":"<script>alert(1)</script>"}`,
+    `{"onClick":"alert(1)"}`,
+  ]
+
+  for (const spread of payloads) {
+    const { body } = await parseMarkdown(`::div{v-bind='${spread}'}\n::\n`)
+    expect((body.children[0] as MDCElement).props, spread).toEqual({})
+  }
+})
+
+it('should drop v-bind object spread props on inline nodes', async () => {
+  const { body } = await parseMarkdown(`\
+![a](/x.png){v-bind='{"onerror":"alert(1)"}'}
+`.trim())
+
+  const p = body.children[0] as MDCElement
+  const img = p.children?.[0] as MDCElement
+
+  expect(img.tag).toBe('img')
+  expect(img.props?.['v-bind']).toBeUndefined()
+})
+
+it('should strip v-model: bound event handlers', async () => {
+  expect(validateProp('v-model:onerror', 'alert(1)')).toBe(false)
+  expect(validateProp('v-model:onClick', 'alert(1)')).toBe(false)
+  expect(validateProp('v-model:src', 'javascript:alert(1)')).toBe(false)
+  // plain `v-model` is not a binding into a single prop and stays allowed
+  expect(validateProp('v-model', 'name')).toBe(true)
+
+  const { body } = await parseMarkdown(`\
+<img v-model:onerror="alert(1)" src="/x.png">
+`.trim())
+
+  const img = body.children[0] as MDCElement
+  expect(img.props?.['v-model:onerror']).toBeUndefined()
+  expect(img.props?.onerror).toBeUndefined()
+})
+
+it('should check bound URL props against the decoded value', () => {
+  expect(validateProp(':src', '"javascript:alert(1)"')).toBe(false)
+  expect(validateProp(':href', '"data:text/html,<script>alert(1)</script>"')).toBe(false)
+  expect(validateProp(':src', '"/x.png"')).toBe(true)
+  expect(validateProp(':href', '"/foo"')).toBe(true)
+
+  // non-string values must not crash the URL check
+  expect(validateProp(':src', 5)).toBe(true)
+  expect(validateProp(':src', { a: 1 })).toBe(true)
+  expect(validateProp('href', '100%')).toBe(true)
+  // a resolved array is rendered as its string form
+  expect(validateProp('src', ['javascript:alert(1)'])).toBe(false)
+})
+
+it('should drop :src that hides javascript: in JSON quotes from parsed HTML', async () => {
+  const { body } = await parseMarkdown(`<img :src='"javascript:alert(1)"'>`)
+
+  const img = body.children[0] as MDCElement
+  expect(img.props?.[':src']).toBeUndefined()
+})
+
+it('should keep legitimate bound and spread props', async () => {
+  expect(validateProp('v-bind', '{"class":"a","title":"b"}')).toBe(true)
+  expect(validateProp(':count', '5')).toBe(true)
+  expect(validateProp(':items', '["a","b"]')).toBe(true)
+  expect(validateProp(':href', '/foo')).toBe(true)
+  expect(validateProp('v-model', 'name')).toBe(true)
+  expect(validateProp('v-bind', 'someFrontmatterPath')).toBe(true)
+
+  const { body } = await parseMarkdown(`\
+::comp{v-bind='{"class":"a","title":"b"}'}
+::
+`.trim())
+
+  expect((body.children[0] as MDCElement).props).toEqual({ 'v-bind': '{"class":"a","title":"b"}' })
+})
+
+it('should validate plain resolved key/value pairs', () => {
+  expect(validateProp('innerHTML', '<img src=x onerror=alert(1)>')).toBe(false)
+  expect(validateProp('src', 'javascript:alert(1)')).toBe(false)
+  expect(validateProp('onerror', 'x')).toBe(false)
+  expect(validateProp('class', 'foo')).toBe(true)
+  expect(validateProp('style', { color: 'red' })).toBe(true)
+})

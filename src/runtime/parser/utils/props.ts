@@ -21,7 +21,13 @@ export const unsafeLinkPrefix = [
 ]
 
 function isAnchorLinkAllowed(value: string) {
-  const decodedUrl = decodeURIComponent(value)
+  let decodedUrl = value
+  try {
+    decodedUrl = decodeURIComponent(value)
+  }
+  catch {
+    // Malformed escapes (`100%`) are kept as-is and still checked below
+  }
   const urlSanitized = decodedUrl.replace(/&#x([0-9a-f]+);?/gi, '')
     .replace(/&#(\d+);?/g, '')
     .replace(/&[a-z]+;?/gi, '')
@@ -105,14 +111,15 @@ const rxBinding = /^(?::|v-bind:)/
 
 function normalizePropName(attribute: string) {
   return attribute.toLowerCase()
-    // `:`/`v-bind:` bindings, then Vue's `.prop` / `^attr` force modifiers
-    .replace(/^(?::|v-bind:)?[.^]?/, '')
+    // `:`/`v-bind:`/`v-model:` bindings, then Vue's `.prop` / `^attr` force modifiers
+    // (plain `v-model` keeps its name: it is not a binding into a single prop)
+    .replace(/^(?::|v-bind:|v-model:)?[.^]?/, '')
     .replace(/^(@|v-on:)/, 'on')
 }
 
 /**
  * Decode a bound (`:prop` / `v-bind`) value the way the renderer does, so it can be checked as a JS value.
- * Values that are not JSON are paths into the document data, checked by the renderer once resolved.
+ * Values that are not JSON are paths into the document data; the renderer resolves and re-checks them at render time.
  */
 function decodeBoundValue(attribute: string, value: unknown) {
   if ((attribute === 'v-bind' || rxBinding.test(attribute)) && typeof value === 'string') {
@@ -126,21 +133,28 @@ function decodeBoundValue(attribute: string, value: unknown) {
   return value
 }
 
-export const validateProp = (attribute: string, value: any) => {
+export const validateProp = (attribute: string, value: any): boolean => {
   const decoded = decodeBoundValue(attribute, value)
-  // `v-bind='{...}'` spreads its keys as props
-  const boundProps = attribute === 'v-bind' && typeof decoded === 'object' && decoded !== null ? decoded : { [attribute]: decoded }
-  if (Object.entries(boundProps).some(([key, item]) => isComponentPropViolation(key, item))) {
+
+  // `v-bind='{...}'` spreads its keys as props, so every entry must pass the full check on its own.
+  // The entries are already decoded, so keys are only normalized (a plain key isn't JSON-decoded again).
+  if (attribute === 'v-bind' && typeof decoded === 'object' && decoded !== null && !Array.isArray(decoded)) {
+    return Object.entries(decoded).every(([key, item]) => validateProp(key, item))
+  }
+
+  if (isComponentPropViolation(attribute, decoded)) {
     return false
   }
 
-  attribute = normalizePropName(attribute)
-  if (attribute.startsWith('on') || unsafeAttributes.includes(attribute)) {
+  const name = normalizePropName(attribute)
+  if (name.startsWith('on') || unsafeAttributes.includes(name)) {
     return false
   }
 
-  if (attribute === 'href' || attribute === 'src' || attribute === 'xlinkhref' || attribute === 'action') {
-    return isAnchorLinkAllowed(value)
+  if (name === 'href' || name === 'src' || name === 'xlinkhref' || name === 'action') {
+    // URL checks run on the decoded value: a bound `:src` carries JSON quotes that would hide the scheme.
+    // Non-string values are checked as the string the renderer writes (`['javascript:…']` renders as `javascript:…`).
+    return decoded === null || decoded === undefined || isAnchorLinkAllowed(String(decoded))
   }
 
   return true

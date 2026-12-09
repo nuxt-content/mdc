@@ -142,4 +142,20 @@ describe('ssr', async () => {
       expect(html).toContain('data-options="{&quot;k&quot;:&quot;v&quot;}"')
     })
   })
+
+  describe('props resolved from document data', () => {
+    const render = async () => {
+      const html = await $fetch<string>('/xss/resolved-props')
+      // only the rendered markup; the document data legitimately appears (escaped) in the serialized `__NUXT_DATA__`
+      return html.slice(html.indexOf('id="resolved-props"'), html.indexOf('<div id="teleports"'))
+    }
+
+    it('re-validates values bound from frontmatter and keeps safe ones', async () => {
+      const html = await render()
+
+      expect(html).not.toContain('onerror=alert')
+      expect(html).not.toContain('javascript:alert')
+      expect(html).toContain('title="ok"')
+    })
+  })
 })
