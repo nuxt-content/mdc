@@ -121,6 +121,33 @@ it('should allow safe xlink:href values', async () => {
   expect(validateProp('xlinkhref', '/relative/path')).toBe(true)
 })
 
+it('should block xlink:href bindings and v-bind spreads with javascript: URLs', async () => {
+  expect(validateProp('xlink:href', 'javascript:alert(1)')).toBe(false)
+  expect(validateProp(':xlink:href', '"javascript:alert(1)"')).toBe(false)
+  expect(validateProp('v-bind:xlink:href', 'javascript:alert(1)')).toBe(false)
+  expect(validateProp('v-model:xlink:href', 'javascript:alert(1)')).toBe(false)
+  expect(validateProp('v-bind', '{"xlink:href":"javascript:alert(1)"}')).toBe(false)
+  // a key resolved from frontmatter is checked as the plain attribute name it becomes
+  expect(validateProps('a', { 'xlink:href': 'javascript:alert(1)', 'title': 'ok' })).toEqual({ title: 'ok' })
+
+  expect(validateProp('xlink:href', '/relative/path')).toBe(true)
+  expect(validateProp(':xlink:href', '"/relative/path"')).toBe(true)
+
+  const payloads = [
+    `<svg viewBox="0 0 10 10">\n  <a v-bind='{"xlink:href":"javascript:alert(1)"}'>click</a>\n</svg>`,
+    `<svg viewBox="0 0 10 10">\n  <a :xlink:href='"javascript:alert(1)"'>click</a>\n</svg>`,
+  ]
+
+  for (const md of payloads) {
+    const { body } = await parseMarkdown(md)
+    const svg = body.children[0] as MDCElement
+    const a = svg.children?.find((c): c is MDCElement => (c as MDCElement).tag === 'a')
+
+    expect(a).toBeDefined()
+    expect((a as MDCElement).props, md).toEqual({})
+  }
+})
+
 it('should block Vue directive-form event handlers and unsafe URLs', () => {
   const payloads: Array<[string, string]> = [
     [':onerror', 'alert(1)'],
@@ -288,6 +315,27 @@ it('should drop v-bind object spread props on inline nodes', async () => {
   expect(img.props?.['v-bind']).toBeUndefined()
 })
 
+it('should not overflow on cyclic v-bind objects and still check their entries', () => {
+  const cyclic: Record<string, any> = { class: 'safe' }
+  cyclic['v-bind'] = cyclic
+
+  expect(() => validateProp('v-bind', cyclic)).not.toThrow()
+  expect(validateProp('v-bind', cyclic)).toBe(true)
+  expect(validateProp('v-bind', { 'v-bind': cyclic, 'title': 'ok' })).toBe(true)
+
+  const unsafe: Record<string, any> = { onerror: 'alert(1)' }
+  unsafe['v-bind'] = unsafe
+  expect(() => validateProp('v-bind', unsafe)).not.toThrow()
+  expect(validateProp('v-bind', unsafe)).toBe(false)
+
+  const first: Record<string, any> = {}
+  const second: Record<string, any> = { innerHTML: '<img src=x onerror=alert(1)>' }
+  first['v-bind'] = second
+  second['v-bind'] = first
+  expect(() => validateProp('v-bind', first)).not.toThrow()
+  expect(validateProp('v-bind', first)).toBe(false)
+})
+
 it('should strip v-model: bound event handlers', async () => {
   expect(validateProp('v-model:onerror', 'alert(1)')).toBe(false)
   expect(validateProp('v-model:onClick', 'alert(1)')).toBe(false)
@@ -302,6 +350,16 @@ it('should strip v-model: bound event handlers', async () => {
   const img = body.children[0] as MDCElement
   expect(img.props?.['v-model:onerror']).toBeUndefined()
   expect(img.props?.onerror).toBeUndefined()
+})
+
+it('should decode JSON-quoted v-model: values at parse time', () => {
+  expect(validateProp('v-model:src', '"javascript:alert(1)"')).toBe(false)
+  expect(validateProp('v-model:onerror', '"alert(1)"')).toBe(false)
+  expect(validateProp('v-model:foo', '{"template":"x"}')).toBe(false)
+
+  expect(validateProp('v-model:title', '"title"')).toBe(true)
+  // plain `v-model` is not a binding into a single prop and is still not decoded
+  expect(validateProp('v-model', '"javascript:alert(1)"')).toBe(true)
 })
 
 it('should check bound URL props against the decoded value', () => {

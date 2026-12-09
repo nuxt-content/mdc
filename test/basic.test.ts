@@ -156,6 +156,7 @@ describe('ssr', async () => {
       expect(html).not.toContain('onerror=alert')
       expect(html).not.toContain('javascript:alert')
       expect(html).toContain('title="ok"')
+      expect(html).toContain('xlink:href="/safe/path"')
     })
   })
 })

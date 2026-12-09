@@ -107,7 +107,7 @@ export const isComponentPropViolation = (attribute: string, value: unknown) => {
   return false
 }
 
-const rxBinding = /^(?::|v-bind:)/
+const rxBinding = /^(?::|v-bind:|v-model:)/
 
 function normalizePropName(attribute: string) {
   return attribute.toLowerCase()
@@ -118,7 +118,7 @@ function normalizePropName(attribute: string) {
 }
 
 /**
- * Decode a bound (`:prop` / `v-bind`) value the way the renderer does, so it can be checked as a JS value.
+ * Decode a bound (`:prop` / `v-bind` / `v-model:prop`) value the way the renderer does, so it can be checked as a JS value.
  * Values that are not JSON are paths into the document data; the renderer resolves and re-checks them at render time.
  */
 function decodeBoundValue(attribute: string, value: unknown) {
@@ -133,13 +133,18 @@ function decodeBoundValue(attribute: string, value: unknown) {
   return value
 }
 
-export const validateProp = (attribute: string, value: any): boolean => {
+function validatePropValue(attribute: string, value: any, seen: Set<object>): boolean {
   const decoded = decodeBoundValue(attribute, value)
 
   // `v-bind='{...}'` spreads its keys as props, so every entry must pass the full check on its own.
   // The entries are already decoded, so keys are only normalized (a plain key isn't JSON-decoded again).
   if (attribute === 'v-bind' && typeof decoded === 'object' && decoded !== null && !Array.isArray(decoded)) {
-    return Object.entries(decoded).every(([key, item]) => validateProp(key, item))
+    // YAML anchors in frontmatter can make an object reference itself: each one is only spread once
+    if (seen.has(decoded)) {
+      return true
+    }
+    seen.add(decoded)
+    return Object.entries(decoded).every(([key, item]) => validatePropValue(key, item, seen))
   }
 
   if (isComponentPropViolation(attribute, decoded)) {
@@ -151,7 +156,8 @@ export const validateProp = (attribute: string, value: any): boolean => {
     return false
   }
 
-  if (name === 'href' || name === 'src' || name === 'xlinkhref' || name === 'action') {
+  // `xlink:href` is a literal attribute name; `xlinkhref` is its HAST (`xLinkHref`) form
+  if (name === 'href' || name === 'src' || name === 'xlinkhref' || name === 'xlink:href' || name === 'action') {
     // URL checks run on the decoded value: a bound `:src` carries JSON quotes that would hide the scheme.
     // Non-string values are checked as the string the renderer writes (`['javascript:…']` renders as `javascript:…`).
     return decoded === null || decoded === undefined || isAnchorLinkAllowed(String(decoded))
@@ -159,6 +165,8 @@ export const validateProp = (attribute: string, value: any): boolean => {
 
   return true
 }
+
+export const validateProp = (attribute: string, value: any): boolean => validatePropValue(attribute, value, new Set<object>())
 
 export const validateProps = (type: string, props?: Record<string, any>) => {
   /**
