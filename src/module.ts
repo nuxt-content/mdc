@@ -1,5 +1,5 @@
 import fs from 'node:fs'
-import { defineNuxtModule, extendViteConfig, addComponent, addComponentsDir, createResolver, addServerHandler, addTemplate, addImports, addServerImports } from '@nuxt/kit'
+import { defineNuxtModule, extendViteConfig, addComponent, addComponentsDir, createResolver, addServerHandler, addTemplate, addImports, addServerImports, resolveServerVariant } from '@nuxt/kit'
 import { defu } from 'defu'
 import { resolve } from 'pathe'
 import type { BundledLanguage } from 'shiki'
@@ -98,6 +98,7 @@ export default defineNuxtModule<ModuleOptions>({
     }
 
     const nitroOptions = nuxt.options.nitro as NitroConfig
+    const isNitroV3 = resolveServerVariant({ nitro2: false, nitro3: true, nuxt: false })
     const registerTemplate: typeof addTemplate = (options) => {
       const name = (options as any).filename.replace(/\.m?js$/, '')
       const alias = '#' + name
@@ -107,13 +108,22 @@ export default defineNuxtModule<ModuleOptions>({
       })
 
       nitroOptions.alias ||= {}
-      nitroOptions.externals ||= {}
-      nitroOptions.externals.inline ||= []
 
       nuxt.options.alias[alias] = results.dst
       nitroOptions.alias[alias] = nuxt.options.alias[alias]
-      nitroOptions.externals.inline.push(nuxt.options.alias[alias])
-      nitroOptions.externals.inline.push(alias)
+      if (isNitroV3) {
+        // Nitro v3 ignores `externals` and warns about it (NUXT_B9001)
+        const nitroV3Options = nitroOptions as { noExternals?: boolean | (string | RegExp)[] }
+        if (nitroV3Options.noExternals !== true) {
+          nitroV3Options.noExternals = [...(nitroV3Options.noExternals || []), nuxt.options.alias[alias], alias]
+        }
+      }
+      else {
+        nitroOptions.externals ||= {}
+        nitroOptions.externals.inline ||= []
+        nitroOptions.externals.inline.push(nuxt.options.alias[alias])
+        nitroOptions.externals.inline.push(alias)
+      }
       return results as any
     }
 
