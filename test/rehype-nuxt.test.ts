@@ -24,6 +24,21 @@ function highlight(opts: RehypeHighlightOption = {}, plugin = rehypeHighlight) {
   return options.highlighter!(...args)
 }
 
+// Vitest gives each module its own import.meta. Set the flags only while loading the plugin.
+// This relies on Vitest's internal __vitest_worker__.metaDefines field.
+async function loadPlugin(meta: Record<string, boolean>) {
+  const { __vitest_worker__: worker } = globalThis as typeof globalThis & { __vitest_worker__: WorkerGlobalState }
+  const previous = worker.metaDefines
+  try {
+    worker.metaDefines = { ...previous, ...meta }
+    vi.resetModules()
+    return (await import('../src/runtime/highlighter/rehype-nuxt')).default
+  }
+  finally {
+    worker.metaDefines = previous
+  }
+}
+
 beforeEach(() => {
   vi.stubGlobal('$fetch', fetch.mockResolvedValue(highlighted))
   local.mockResolvedValue(highlighted)
@@ -102,20 +117,32 @@ describe('server', () => {
   })
 })
 
+describe('server runtime config', () => {
+  it('skips the runtime config after an await without asyncContext', async () => {
+    vi.stubGlobal('__NUXT_ASYNC_CONTEXT__', false)
+    const serverPlugin = await loadPlugin({ server: true })
+
+    expect(await highlight({ noApiRoute: true }, serverPlugin)).toBe(highlighted)
+    expect(useRuntimeConfig).not.toHaveBeenCalled()
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['with asyncContext', true],
+    ['in Nitro', undefined],
+  ])('reads the runtime config %s', async (_, asyncContext) => {
+    vi.stubGlobal('__NUXT_ASYNC_CONTEXT__', asyncContext)
+    useRuntimeConfig.mockReturnValue({ public: { mdc: { highlight: { noApiRoute: true } } } })
+    const serverPlugin = await loadPlugin({ server: true })
+
+    expect(await highlight({}, serverPlugin)).toBe(highlighted)
+    expect(useRuntimeConfig).toHaveBeenCalledTimes(1)
+    expect(fetch).not.toHaveBeenCalled()
+  })
+})
+
 describe('client', async () => {
-  // Vitest gives each module its own import.meta. Set the client flag only while loading the plugin.
-  // This relies on Vitest's internal __vitest_worker__.metaDefines field.
-  const { __vitest_worker__: worker } = globalThis as typeof globalThis & { __vitest_worker__: WorkerGlobalState }
-  const previous = worker.metaDefines
-  let clientPlugin: typeof rehypeHighlight
-  try {
-    worker.metaDefines = { ...previous, client: true }
-    vi.resetModules()
-    clientPlugin = (await import('../src/runtime/highlighter/rehype-nuxt')).default
-  }
-  finally {
-    worker.metaDefines = previous
-  }
+  const clientPlugin = await loadPlugin({ client: true })
 
   const sessionStorage = { getItem: vi.fn(), setItem: vi.fn() }
   beforeEach(() => {
@@ -150,8 +177,8 @@ describe('client', async () => {
     expect(fetch).toHaveBeenCalledTimes(1)
   })
 
-  it('falls back to the browser when the API returns no result (#451)', async () => {
-    fetch.mockResolvedValueOnce(undefined)
+  it.each([undefined, '<!DOCTYPE html><html></html>'])('falls back to the browser when the API returns %o (#451)', async (result) => {
+    fetch.mockResolvedValueOnce(result)
 
     expect(await highlight({}, clientPlugin)).toBe(highlighted)
     expect(local).toHaveBeenCalledWith(...args)
