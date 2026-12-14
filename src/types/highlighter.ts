@@ -20,4 +20,5 @@ export type Highlighter = (code: string, lang: string, theme: MdcThemeOptions, o
 export interface RehypeHighlightOption {
   theme?: MdcThemeOptions
   highlighter?: Highlighter
+  noApiRoute?: boolean
 }

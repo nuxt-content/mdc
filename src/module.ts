@@ -95,6 +95,9 @@ export default defineNuxtModule<ModuleOptions>({
       options.rehypePlugins.highlight ||= {}
       options.rehypePlugins.highlight.src ||= await resolver.resolvePath('./runtime/highlighter/rehype-nuxt')
       options.rehypePlugins.highlight.options ||= {}
+      if (options.highlight.noApiRoute === true) {
+        options.rehypePlugins.highlight.options.noApiRoute ??= true
+      }
     }
 
     const nitroOptions = nuxt.options.nitro as NitroConfig
