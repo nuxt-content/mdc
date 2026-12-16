@@ -74,18 +74,33 @@ const componentOptionKeys = new Set(['template', 'render', 'ssrrender', 'setup',
 const vueInternalKeyPrefix = '__v_'
 
 /**
+ * Whether `as` / `is` / `tag` holds something other than a string (`as` / `is`: other than a plain, safe tag name).
+ */
+function isSelectorViolation(name: string, value: unknown) {
+  if (!componentSelectors.includes(name)) {
+    return false
+  }
+  if (typeof value !== 'string') {
+    return true
+  }
+  return (name === 'as' || name === 'is') && (!rxSafeSelectorName.test(value) || unsafeSelectorTags.has(value.toLowerCase()))
+}
+
+/**
+ * Whether an object key makes the object a Vue component definition or VNode.
+ */
+function isComponentKey(key: string) {
+  const name = key.toLowerCase()
+  return componentOptionKeys.has(name) || name.startsWith(vueInternalKeyPrefix)
+}
+
+/**
  * Whether a prop value could make Vue treat it as a component or VNode:
  * `as` / `is` / `tag` must be strings (`as` / `is` plain tag names), and no object at any depth may carry component options or Vue internal markers.
  */
 export const isComponentPropViolation = (attribute: string, value: unknown) => {
-  const name = normalizePropName(attribute)
-  if (componentSelectors.includes(name)) {
-    if (typeof value !== 'string') {
-      return true
-    }
-    if ((name === 'as' || name === 'is') && (!rxSafeSelectorName.test(value) || unsafeSelectorTags.has(value.toLowerCase()))) {
-      return true
-    }
+  if (isSelectorViolation(normalizePropName(attribute), value)) {
+    return true
   }
   // Iterative with a visited set: cyclic or shared values neither overflow the stack nor get scanned twice
   const seen = new Set<object>()
@@ -97,8 +112,7 @@ export const isComponentPropViolation = (attribute: string, value: unknown) => {
     }
     seen.add(current)
     for (const [key, item] of Object.entries(current)) {
-      const name = key.toLowerCase()
-      if (!Array.isArray(current) && (componentOptionKeys.has(name) || name.startsWith(vueInternalKeyPrefix))) {
+      if (!Array.isArray(current) && isComponentKey(key)) {
         return true
       }
       pending.push(item)
@@ -133,6 +147,25 @@ function decodeBoundValue(attribute: string, value: unknown) {
   return value
 }
 
+/**
+ * Check the entries of an object or array value. Components can spread a bound object onto an element
+ * (`v-bind="props.avatar"`), so every key of a nested object must pass the same check as an attribute.
+ * Each object or array is visited once: YAML anchors in frontmatter can make values cyclic or shared.
+ */
+function validateNestedValue(value: unknown, seen: Set<object>): boolean {
+  if (typeof value !== 'object' || value === null || seen.has(value)) {
+    return true
+  }
+  seen.add(value)
+
+  // Array items have no key of their own: the array as a whole was already checked against its prop name
+  if (Array.isArray(value)) {
+    return value.every(item => validateNestedValue(item, seen))
+  }
+
+  return Object.entries(value).every(([key, item]) => !isComponentKey(key) && validatePropValue(key, item, seen))
+}
+
 function validatePropValue(attribute: string, value: any, seen: Set<object>): boolean {
   const decoded = decodeBoundValue(attribute, value)
 
@@ -147,11 +180,11 @@ function validatePropValue(attribute: string, value: any, seen: Set<object>): bo
     return Object.entries(decoded).every(([key, item]) => validatePropValue(key, item, seen))
   }
 
-  if (isComponentPropViolation(attribute, decoded)) {
+  const name = normalizePropName(attribute)
+  if (isSelectorViolation(name, decoded)) {
     return false
   }
 
-  const name = normalizePropName(attribute)
   if (name.startsWith('on') || unsafeAttributes.includes(name)) {
     return false
   }
@@ -160,10 +193,12 @@ function validatePropValue(attribute: string, value: any, seen: Set<object>): bo
   if (name === 'href' || name === 'src' || name === 'xlinkhref' || name === 'xlink:href' || name === 'action') {
     // URL checks run on the decoded value: a bound `:src` carries JSON quotes that would hide the scheme.
     // Non-string values are checked as the string the renderer writes (`['javascript:…']` renders as `javascript:…`).
-    return decoded === null || decoded === undefined || isAnchorLinkAllowed(String(decoded))
+    if (decoded !== null && decoded !== undefined && !isAnchorLinkAllowed(String(decoded))) {
+      return false
+    }
   }
 
-  return true
+  return validateNestedValue(decoded, seen)
 }
 
 export const validateProp = (attribute: string, value: any): boolean => validatePropValue(attribute, value, new Set<object>())

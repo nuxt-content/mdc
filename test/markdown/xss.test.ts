@@ -406,3 +406,102 @@ it('should validate plain resolved key/value pairs', () => {
   expect(validateProp('class', 'foo')).toBe(true)
   expect(validateProp('style', { color: 'red' })).toBe(true)
 })
+
+it('should drop unsafe keys inside bound object props', async () => {
+  const payloads = [
+    `:avatar='{"src":"x","onerror":"alert(1)"}'`,
+    `:avatar='{"onClick":"alert(1)"}'`,
+    `:avatar='{"innerHTML":"<img src=x onerror=alert(1)>"}'`,
+    `:avatar='{"outerHTML":"<img src=x onerror=alert(1)>"}'`,
+    `:frame='{"srcdoc":"<script>alert(1)</script>"}'`,
+    `:button='{"formaction":"javascript:alert(1)"}'`,
+    `:link='{"href":"javascript:alert(1)"}'`,
+    `:link='{"href":"data:text/html,<script>alert(1)</script>"}'`,
+    `:avatar='{"src":"javascript:alert(1)"}'`,
+    `:icon='{"xlink:href":"javascript:alert(1)"}'`,
+    `:icon='{"xLinkHref":"javascript:alert(1)"}'`,
+    `:form='{"action":"javascript:alert(1)"}'`,
+    `:link='{"as":"img src=x onerror=alert(1)"}'`,
+    `:link='{"is":"script"}'`,
+    `:link='{"as":{"name":"div"}}'`,
+    `v-bind:avatar='{"onerror":"alert(1)"}'`,
+  ]
+
+  for (const prop of payloads) {
+    const { body } = await parseMarkdown(`:prose-badge[b]{${prop}}\n`)
+    const badge = body.children[0] as MDCElement
+    expect(badge.tag).toBe('prose-badge')
+    expect(badge.props, prop).toEqual({})
+  }
+})
+
+it('should drop unsafe keys in deeply nested objects and arrays', () => {
+  expect(validateProp(':items', '[{"avatar":{"onerror":"alert(1)"}}]')).toBe(false)
+  expect(validateProp(':items', '[[{"href":"javascript:alert(1)"}]]')).toBe(false)
+  expect(validateProp(':items', '[{"label":"a","children":[{"to":"/a","link":{"href":"javascript:alert(1)"}}]}]')).toBe(false)
+  expect(validateProp(':config', '{"a":{"b":{"c":{"innerHTML":"<b>x</b>"}}}}')).toBe(false)
+  expect(validateProp('v-bind', '{"avatar":{"src":"x","onerror":"alert(1)"}}')).toBe(false)
+  expect(validateProp('v-bind', '{"items":[{"srcdoc":"<script>alert(1)</script>"}]}')).toBe(false)
+  expect(validateProp('v-bind', '{"ui":{"link":{"is":"iframe"}}}')).toBe(false)
+
+  // resolved (frontmatter) values and root props are plain objects / arrays
+  expect(validateProp('avatar', { src: 'x', onerror: 'alert(1)' })).toBe(false)
+  expect(validateProp('items', [{ link: { href: 'javascript:alert(1)' } }])).toBe(false)
+  expect(validateProps('div', { id: 'root', avatar: { onerror: 'alert(1)' }, items: [{ href: 'javascript:alert(1)' }] }))
+    .toEqual({ id: 'root' })
+})
+
+it('should drop unsafe nested keys from YAML component props', async () => {
+  const { body } = await parseMarkdown(`\
+::comp
+---
+avatar:
+  src: x
+  onerror: alert(1)
+items:
+  - label: a
+    href: "javascript:alert(1)"
+safe:
+  src: /x.png
+  alt: ok
+---
+::
+`)
+
+  expect((body.children[0] as MDCElement).props).toEqual({ ':safe': '{"src":"/x.png","alt":"ok"}' })
+})
+
+it('should not overflow on cyclic objects and arrays and still check their entries', () => {
+  const safeObject: Record<string, any> = { src: '/x.png' }
+  safeObject.self = safeObject
+  expect(() => validateProp('avatar', safeObject)).not.toThrow()
+  expect(validateProp('avatar', safeObject)).toBe(true)
+
+  const unsafeObject: Record<string, any> = { src: '/x.png' }
+  unsafeObject.child = { parent: unsafeObject, onerror: 'alert(1)' }
+  expect(() => validateProp('avatar', unsafeObject)).not.toThrow()
+  expect(validateProp('avatar', unsafeObject)).toBe(false)
+
+  const safeArray: any[] = [{ label: 'a' }]
+  safeArray.push(safeArray)
+  expect(() => validateProp('items', safeArray)).not.toThrow()
+  expect(validateProp('items', safeArray)).toBe(true)
+
+  const unsafeArray: any[] = []
+  unsafeArray.push(unsafeArray, { items: unsafeArray, href: 'javascript:alert(1)' })
+  expect(() => validateProp('items', unsafeArray)).not.toThrow()
+  expect(validateProp('items', unsafeArray)).toBe(false)
+})
+
+it('should keep safe bound objects and arrays', async () => {
+  expect(validateProp(':avatar', '{"src":"/x.png","alt":"ok"}')).toBe(true)
+  expect(validateProp(':items', '[{"label":"a","href":"/docs"}]')).toBe(true)
+  expect(validateProp(':style', '{"color":"red"}')).toBe(true)
+  expect(validateProp(':items', '[[{"href":"https://example.com"}]]')).toBe(true)
+  expect(validateProp('v-bind', '{"avatar":{"src":"/x.png"},"items":[{"as":"span"}]}')).toBe(true)
+  expect(validateProp('avatar', { src: '/x.png', alt: 'ok', ui: { root: 'rounded' } })).toBe(true)
+
+  const { body } = await parseMarkdown(`:prose-badge[b]{:avatar='{"src":"/x.png","alt":"ok"}'}\n`)
+  const badge = body.children[0] as MDCElement
+  expect(badge.props).toEqual({ ':avatar': '{"src":"/x.png","alt":"ok"}' })
+})

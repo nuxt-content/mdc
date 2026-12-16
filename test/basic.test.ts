@@ -143,6 +143,48 @@ describe('ssr', async () => {
     })
   })
 
+  describe('object props spread onto elements', () => {
+    const render = async (md: string) => {
+      const html = await $fetch<string>('/xss/root-component', { query: { md } })
+      return html.slice(html.indexOf('id="root-component"'), html.indexOf('<div id="teleports"'))
+    }
+
+    const expectSafe = (html: string) => {
+      expect(html).toContain('class="spread-avatar"')
+      expect(html).not.toContain('onerror')
+      expect(html).not.toContain('innerHTML')
+      expect(html).not.toContain('<b>x</b>')
+      expect(html).not.toContain('javascript:')
+    }
+
+    it('drops unsafe nested keys from inline bound JSON', async () => {
+      expectSafe(await render(`::spread-avatar{:avatar='{"src":"x","onerror":"alert(1)"}'}\n::`))
+      expectSafe(await render(`::spread-avatar{:avatar='{"src":"x","innerHTML":"<b>x</b>"}'}\n::`))
+      expectSafe(await render(`::spread-avatar{:items='[{"href":"javascript:alert(1)"}]'}\n::`))
+      expectSafe(await render(`::spread-avatar{v-bind='{"avatar":{"src":"javascript:alert(1)"}}'}\n::`))
+    })
+
+    it('drops unsafe nested keys from YAML props', async () => {
+      expectSafe(await render('::spread-avatar\n---\navatar:\n  src: x\n  onerror: alert(1)\nitems:\n  - href: "javascript:alert(1)"\n---\n::'))
+    })
+
+    it('drops unsafe nested keys from frontmatter-resolved objects', async () => {
+      expectSafe(await render('---\nbad:\n  src: x\n  onerror: alert(1)\n  innerHTML: "<b>x</b>"\nlinks:\n  - href: "javascript:alert(1)"\n---\n\n::spread-avatar{:avatar="bad" :items="links"}\n::'))
+    })
+
+    it('keeps safe nested props', async () => {
+      const inline = await render(`::spread-avatar{:avatar='{"src":"/x.png","alt":"ok"}' :items='[{"href":"/docs"}]'}\n::`)
+      expect(inline).toMatch(/<img[^>]*src="\/x.png"[^>]*alt="ok"/)
+      expect(inline).toContain('href="/docs"')
+
+      const yaml = await render('::spread-avatar\n---\navatar:\n  src: /y.png\n  alt: yaml\n---\n::')
+      expect(yaml).toMatch(/<img[^>]*src="\/y.png"[^>]*alt="yaml"/)
+
+      const resolved = await render('---\ngood:\n  src: /z.png\n  alt: fm\n---\n\n::spread-avatar{:avatar="good"}\n::')
+      expect(resolved).toMatch(/<img[^>]*src="\/z.png"[^>]*alt="fm"/)
+    })
+  })
+
   describe('props resolved from document data', () => {
     const render = async () => {
       const html = await $fetch<string>('/xss/resolved-props')
