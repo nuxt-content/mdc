@@ -112,13 +112,31 @@ const urlAttributes = new Set(['href', 'src', 'xlinkhref', 'xlink:href', 'action
 
 /**
  * Whether every URL an SVG animation `values` list (`a;b;c`) can write into an attribute is allowed.
+ * Array items (at any depth) are split on `;` too: Vue stringifies an array into a single `values` attribute.
  */
 function isAnimationValuesAllowed(value: unknown): boolean {
-  if (value === null || value === undefined) {
-    return true
+  // Iterative with a visited set: cyclic arrays (YAML anchors) neither overflow the stack nor get scanned twice
+  const seen = new Set<unknown[]>()
+  const pending: unknown[] = [value]
+  while (pending.length) {
+    const current = pending.pop()
+    if (current === null || current === undefined) {
+      continue
+    }
+    if (Array.isArray(current)) {
+      if (!seen.has(current)) {
+        seen.add(current)
+        for (const item of current) {
+          pending.push(item)
+        }
+      }
+      continue
+    }
+    if (!String(current).split(';').every(item => isAnchorLinkAllowed(item.trim()))) {
+      return false
+    }
   }
-  const items = Array.isArray(value) ? value : String(value).split(';')
-  return items.every(item => item === null || item === undefined || isAnchorLinkAllowed(String(item).trim()))
+  return true
 }
 
 /**

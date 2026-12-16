@@ -661,11 +661,30 @@ it('should block javascript: URLs in SVG animation values', () => {
     ['from', 'javascript:alert(1)'],
     ['by', 'javascript:alert(1)'],
     ['v-bind', '{"to":"javascript:alert(1)"}'],
+    // array items are stringified into a single `values` attribute, so they are split on `;` too
+    ['values', ['/docs;javascript:alert(1)']],
+    [':values', '["/docs;javascript:alert(1)"]'],
+    ['values', ['0', ';javascript:alert(1)']],
+    ['v-bind', '{"values":["/docs;javascript:alert(1)"]}'],
+    ['values', [['/docs;javascript:alert(1)']]],
+    ['values', ['0', ['/docs', 'javascript:alert(1)']]],
   ]
 
   for (const [attribute, value] of payloads) {
     expect(validateProp(attribute, value), `${attribute}=${JSON.stringify(value)}`).toBe(false)
   }
+})
+
+it('should not overflow on cyclic SVG animation values and still check their items', () => {
+  const safeValues: any[] = ['0;1']
+  safeValues.push(safeValues)
+  expect(() => validateProp('values', safeValues)).not.toThrow()
+  expect(validateProp('values', safeValues)).toBe(true)
+
+  const unsafeValues: any[] = ['0']
+  unsafeValues.push([unsafeValues, '/docs;javascript:alert(1)'])
+  expect(() => validateProp('values', unsafeValues)).not.toThrow()
+  expect(validateProp('values', unsafeValues)).toBe(false)
 })
 
 it('should keep benign to/from/by/values props', () => {
@@ -679,6 +698,7 @@ it('should keep benign to/from/by/values props', () => {
   expect(validateProp('values', 'rotate(0);rotate(90)')).toBe(true)
   expect(validateProp('values', 'red; blue')).toBe(true)
   expect(validateProp(':values', '[0,1,0]')).toBe(true)
+  expect(validateProp(':values', '["0;1","1;0"]')).toBe(true)
   expect(validateProp('values', 'https://example.com;/docs')).toBe(true)
   expect(validateProp('from', '0')).toBe(true)
   expect(validateProp('by', '10')).toBe(true)
@@ -707,6 +727,7 @@ it('should strip javascript: URLs from SVG <animate> / <set> in parsed markdown'
     `<svg><a><animate attributeName="href" values="/docs;javascript:alert(1)" /></a></svg>`,
     `<svg><a><animate attributeName="href" :values='"javascript:alert(1)"' /></a></svg>`,
     `<svg><a><animate attributeName="href" v-bind='{"values":"javascript:alert(1)"}' /></a></svg>`,
+    `<svg><a><animate attributeName="href" :values='["/docs;javascript:alert(1)"]' /></a></svg>`,
     `<svg><a><set attributeName="href" to="javascript:alert(1)" /></a></svg>`,
     `<svg><a><animate attributeName="href" from="javascript:alert(1)" /></a></svg>`,
     `<svg><a><animate attributeName="href" by="javascript:alert(1)" /></a></svg>`,

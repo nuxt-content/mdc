@@ -229,6 +229,25 @@ describe('ssr', async () => {
       expect(html).toContain('attributeName="href"')
       expect(html).not.toContain('javascript')
     })
+
+    // Vue's server renderer skips array attribute values, but the client stringifies them (`setAttribute`), so they must
+    // still be dropped before rendering
+    it('drops array-wrapped `;`-separated javascript: URLs from <animate> values', async () => {
+      const frontmatter = `mdc:\n  components:\n    a: a\nvals:\n  - "/docs;javascript:alert(1)"\nanim:\n  values:\n    - "/docs;javascript:alert(1)"\n`
+      const payloads = [
+        `<animate attributeName="href" :values='["/docs;javascript:alert(1)"]' />`,
+        `<animate attributeName="href" :values="vals" />`,
+        `<animate attributeName="href" v-bind="anim" />`,
+      ]
+
+      for (const animate of payloads) {
+        const md = `---\n${frontmatter}---\n\n<svg><a>${animate}<text>click</text></a></svg>`
+        const html = await render(md)
+        expect(html, md).toContain('click')
+        expect(html, md).toContain('attributeName="href"')
+        expect(html, md).not.toContain('javascript')
+      }
+    })
   })
 
   describe('props resolved from document data', () => {
