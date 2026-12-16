@@ -195,6 +195,61 @@ describe('ssr', async () => {
     })
   })
 
+  describe('anchor protocol and force-modifier props', () => {
+    const render = async (md: string) => {
+      const html = await $fetch<string>('/xss/root-component', { query: { md } })
+      return html.slice(html.indexOf('id="root-component"'), html.indexOf('<div id="teleports"'))
+    }
+
+    it('drops `protocol` / `.protocol` from links', async () => {
+      const payloads = [
+        `[my profile](<foo:alert(document.domain)>){v-bind='{".protocol":"javascript"}'}`,
+        `[my profile](<foo:alert(document.domain)>){protocol="javascript"}`,
+        `<a href="foo:alert(document.domain)" protocol="javascript">my profile</a>`,
+        `---\nlink:\n  .protocol: javascript\n  protocol: javascript\n---\n\n[my profile](<foo:alert(document.domain)>){v-bind="link"}`,
+      ]
+      for (const md of payloads) {
+        const html = await render(md)
+        expect(html, md).toContain('href="foo:alert(document.domain)"')
+        expect(html, md).not.toContain('protocol')
+        expect(html, md).not.toContain('javascript')
+      }
+    })
+  })
+
+  describe('SVG animation URLs', () => {
+    const render = async (md: string) => {
+      const html = await $fetch<string>('/xss/root-component', { query: { md } })
+      return html.slice(html.indexOf('id="root-component"'), html.indexOf('<div id="teleports"'))
+    }
+
+    it('drops javascript: URLs from <animate> / <set> inside a plain SVG link', async () => {
+      const html = await render(`---\nmdc:\n  components:\n    a: a\n---\n\n<svg><a><animate attributeName="href" values="javascript:alert(1)" /><set attributeName="href" to="javascript:alert(1)" /><text>click</text></a></svg>`)
+      expect(html).toContain('click')
+      expect(html).toContain('attributeName="href"')
+      expect(html).not.toContain('javascript')
+    })
+
+    // Vue's server renderer skips array attribute values, but the client stringifies them (`setAttribute`), so they must
+    // still be dropped before rendering
+    it('drops array-wrapped `;`-separated javascript: URLs from <animate> values', async () => {
+      const frontmatter = `mdc:\n  components:\n    a: a\nvals:\n  - "/docs;javascript:alert(1)"\nanim:\n  values:\n    - "/docs;javascript:alert(1)"\n`
+      const payloads = [
+        `<animate attributeName="href" :values='["/docs;javascript:alert(1)"]' />`,
+        `<animate attributeName="href" :values="vals" />`,
+        `<animate attributeName="href" v-bind="anim" />`,
+      ]
+
+      for (const animate of payloads) {
+        const md = `---\n${frontmatter}---\n\n<svg><a>${animate}<text>click</text></a></svg>`
+        const html = await render(md)
+        expect(html, md).toContain('click')
+        expect(html, md).toContain('attributeName="href"')
+        expect(html, md).not.toContain('javascript')
+      }
+    })
+  })
+
   describe('props resolved from document data', () => {
     const render = async () => {
       const html = await $fetch<string>('/xss/resolved-props')

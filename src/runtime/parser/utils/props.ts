@@ -10,6 +10,8 @@ export const unsafeAttributes = [
   'innerhtml',
   'outerhtml',
   'textcontent',
+  // Setting `protocol` on an anchor with a non-special scheme (`foo:alert(1)`) rewrites its `href` to `javascript:`
+  'protocol',
 ]
 
 export const unsafeLinkPrefix = [
@@ -95,6 +97,47 @@ function isSelectorViolation(name: string, value: unknown) {
  * They never carry plain data, so they are blocked whatever the event name.
  */
 const rxEventDirective = /^(?::|v-bind:|v-model:)?[.^]?(?:@|v-on:)/i
+
+/**
+ * Vue's `.prop` / `^attr` force modifiers, after an optional binding prefix (`.foo`, `:.foo`, `v-bind:^foo`).
+ * They force a DOM property or attribute write (even while hydrating) and are never needed by document content.
+ */
+const rxForceModifier = /^(?::|v-bind:|v-model:)?[.^]/i
+
+/**
+ * Attributes that hold a URL. `xlink:href` is a literal attribute name; `xlinkhref` is its HAST (`xLinkHref`) form.
+ * `to` / `from` / `by` are the values SVG `<animate>` / `<set>` write into the animated attribute (`href`).
+ */
+const urlAttributes = new Set(['href', 'src', 'xlinkhref', 'xlink:href', 'action', 'to', 'from', 'by'])
+
+/**
+ * Whether every URL an SVG animation `values` list (`a;b;c`) can write into an attribute is allowed.
+ * Array items (at any depth) are split on `;` too: Vue stringifies an array into a single `values` attribute.
+ */
+function isAnimationValuesAllowed(value: unknown): boolean {
+  // Iterative with a visited set: cyclic arrays (YAML anchors) neither overflow the stack nor get scanned twice
+  const seen = new Set<unknown[]>()
+  const pending: unknown[] = [value]
+  while (pending.length) {
+    const current = pending.pop()
+    if (current === null || current === undefined) {
+      continue
+    }
+    if (Array.isArray(current)) {
+      if (!seen.has(current)) {
+        seen.add(current)
+        for (const item of current) {
+          pending.push(item)
+        }
+      }
+      continue
+    }
+    if (!String(current).split(';').every(item => isAnchorLinkAllowed(item.trim()))) {
+      return false
+    }
+  }
+  return true
+}
 
 /**
  * Whether a normalized prop name is an `on<event>` handler for a DOM event (`onerror`, `onclick.once`) or a
@@ -208,12 +251,15 @@ function validatePropValue(attribute: string, value: any, seen: Set<object>): bo
     return false
   }
 
-  if (rxEventDirective.test(attribute) || isEventHandlerName(name) || unsafeAttributes.includes(name)) {
+  if (rxEventDirective.test(attribute) || rxForceModifier.test(attribute) || isEventHandlerName(name) || unsafeAttributes.includes(name)) {
     return false
   }
 
-  // `xlink:href` is a literal attribute name; `xlinkhref` is its HAST (`xLinkHref`) form
-  if (name === 'href' || name === 'src' || name === 'xlinkhref' || name === 'xlink:href' || name === 'action') {
+  if (name === 'values' && !isAnimationValuesAllowed(decoded)) {
+    return false
+  }
+
+  if (urlAttributes.has(name)) {
     // URL checks run on the decoded value: a bound `:src` carries JSON quotes that would hide the scheme.
     // Non-string values are checked as the string the renderer writes (`['javascript:…']` renders as `javascript:…`).
     if (decoded !== null && decoded !== undefined && !isAnchorLinkAllowed(String(decoded))) {
