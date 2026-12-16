@@ -17,11 +17,14 @@ export function compileHast(this: any, options: MDCParseOptions = {}) {
       }
     }
 
-    const position: NodePosition | undefined = (node.position?.start?.offset && node.position?.end?.offset)
-      ? {
-          start: node.position.start.offset!,
-          end: node.position.end.offset!,
-        }
+    const startOffset = node.position?.start?.offset
+    const endOffset = node.position?.end?.offset
+    const position: NodePosition | undefined = (
+      typeof startOffset === 'number' && typeof endOffset === 'number'
+      && Number.isInteger(startOffset) && Number.isInteger(endOffset)
+      && startOffset >= 0 && endOffset >= startOffset
+    )
+      ? { start: startOffset, end: endOffset }
       : undefined
 
     if (node.type === 'element') {
