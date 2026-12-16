@@ -227,7 +227,7 @@ it('should strip v-bind directive-form unsafe attributes from parsed HTML', asyn
 
 it('should drop bound props that could be used as a component', async () => {
   const { body } = await parseMarkdown(`\
-::comp{:as='{"template":"<b>x</b>"}' :is='["a"]' :tag='42' v-bind='{"as":{"template":"x"}}'}
+::comp{:as='{"template":"<b>x</b>"}' :is='["a"]' :tag='{"name":"div"}' v-bind='{"as":{"template":"x"}}'}
 ::
 
 ::comp{:icon='{"extends":{"template":"<b>x</b>"}}' :items='[{"render":"x"}]' v-bind:config='{"SETUP":1}' :options='{"mixins":[]}' :value='{"ssrRender":"x"}'}
@@ -405,4 +405,195 @@ it('should validate plain resolved key/value pairs', () => {
   expect(validateProp('onerror', 'x')).toBe(false)
   expect(validateProp('class', 'foo')).toBe(true)
   expect(validateProp('style', { color: 'red' })).toBe(true)
+})
+
+it('should drop unsafe keys inside bound object props', async () => {
+  const payloads = [
+    `:avatar='{"src":"x","onerror":"alert(1)"}'`,
+    `:avatar='{"onClick":"alert(1)"}'`,
+    `:avatar='{"innerHTML":"<img src=x onerror=alert(1)>"}'`,
+    `:avatar='{"outerHTML":"<img src=x onerror=alert(1)>"}'`,
+    `:frame='{"srcdoc":"<script>alert(1)</script>"}'`,
+    `:button='{"formaction":"javascript:alert(1)"}'`,
+    `:link='{"href":"javascript:alert(1)"}'`,
+    `:link='{"href":"data:text/html,<script>alert(1)</script>"}'`,
+    `:avatar='{"src":"javascript:alert(1)"}'`,
+    `:icon='{"xlink:href":"javascript:alert(1)"}'`,
+    `:icon='{"xLinkHref":"javascript:alert(1)"}'`,
+    `:form='{"action":"javascript:alert(1)"}'`,
+    `:link='{"as":"img src=x onerror=alert(1)"}'`,
+    `:link='{"is":"script"}'`,
+    `:link='{"as":{"name":"div"}}'`,
+    `v-bind:avatar='{"onerror":"alert(1)"}'`,
+  ]
+
+  for (const prop of payloads) {
+    const { body } = await parseMarkdown(`:prose-badge[b]{${prop}}\n`)
+    const badge = body.children[0] as MDCElement
+    expect(badge.tag).toBe('prose-badge')
+    expect(badge.props, prop).toEqual({})
+  }
+})
+
+it('should drop unsafe keys in deeply nested objects and arrays', () => {
+  expect(validateProp(':items', '[{"avatar":{"onerror":"alert(1)"}}]')).toBe(false)
+  expect(validateProp(':items', '[[{"href":"javascript:alert(1)"}]]')).toBe(false)
+  expect(validateProp(':items', '[{"label":"a","children":[{"to":"/a","link":{"href":"javascript:alert(1)"}}]}]')).toBe(false)
+  expect(validateProp(':config', '{"a":{"b":{"c":{"innerHTML":"<b>x</b>"}}}}')).toBe(false)
+  expect(validateProp('v-bind', '{"avatar":{"src":"x","onerror":"alert(1)"}}')).toBe(false)
+  expect(validateProp('v-bind', '{"items":[{"srcdoc":"<script>alert(1)</script>"}]}')).toBe(false)
+  expect(validateProp('v-bind', '{"ui":{"link":{"is":"iframe"}}}')).toBe(false)
+
+  // resolved (frontmatter) values and root props are plain objects / arrays
+  expect(validateProp('avatar', { src: 'x', onerror: 'alert(1)' })).toBe(false)
+  expect(validateProp('items', [{ link: { href: 'javascript:alert(1)' } }])).toBe(false)
+  expect(validateProps('div', { id: 'root', avatar: { onerror: 'alert(1)' }, items: [{ href: 'javascript:alert(1)' }] }))
+    .toEqual({ id: 'root' })
+})
+
+it('should drop unsafe nested keys from YAML component props', async () => {
+  const { body } = await parseMarkdown(`\
+::comp
+---
+avatar:
+  src: x
+  onerror: alert(1)
+items:
+  - label: a
+    href: "javascript:alert(1)"
+safe:
+  src: /x.png
+  alt: ok
+---
+::
+`)
+
+  expect((body.children[0] as MDCElement).props).toEqual({ ':safe': '{"src":"/x.png","alt":"ok"}' })
+})
+
+it('should not overflow on cyclic objects and arrays and still check their entries', () => {
+  const safeObject: Record<string, any> = { src: '/x.png' }
+  safeObject.self = safeObject
+  expect(() => validateProp('avatar', safeObject)).not.toThrow()
+  expect(validateProp('avatar', safeObject)).toBe(true)
+
+  const unsafeObject: Record<string, any> = { src: '/x.png' }
+  unsafeObject.child = { parent: unsafeObject, onerror: 'alert(1)' }
+  expect(() => validateProp('avatar', unsafeObject)).not.toThrow()
+  expect(validateProp('avatar', unsafeObject)).toBe(false)
+
+  const safeArray: any[] = [{ label: 'a' }]
+  safeArray.push(safeArray)
+  expect(() => validateProp('items', safeArray)).not.toThrow()
+  expect(validateProp('items', safeArray)).toBe(true)
+
+  const unsafeArray: any[] = []
+  unsafeArray.push(unsafeArray, { items: unsafeArray, href: 'javascript:alert(1)' })
+  expect(() => validateProp('items', unsafeArray)).not.toThrow()
+  expect(validateProp('items', unsafeArray)).toBe(false)
+})
+
+it('should keep safe bound objects and arrays', async () => {
+  expect(validateProp(':avatar', '{"src":"/x.png","alt":"ok"}')).toBe(true)
+  expect(validateProp(':items', '[{"label":"a","href":"/docs"}]')).toBe(true)
+  expect(validateProp(':style', '{"color":"red"}')).toBe(true)
+  expect(validateProp(':items', '[[{"href":"https://example.com"}]]')).toBe(true)
+  expect(validateProp('v-bind', '{"avatar":{"src":"/x.png"},"items":[{"as":"span"}]}')).toBe(true)
+  expect(validateProp('avatar', { src: '/x.png', alt: 'ok', ui: { root: 'rounded' } })).toBe(true)
+
+  const { body } = await parseMarkdown(`:prose-badge[b]{:avatar='{"src":"/x.png","alt":"ok"}'}\n`)
+  const badge = body.children[0] as MDCElement
+  expect(badge.props).toEqual({ ':avatar': '{"src":"/x.png","alt":"ok"}' })
+})
+
+it('should keep benign `on*` data keys and drop DOM event handlers', async () => {
+  const benign = ['online', 'once', 'only', 'one', 'onboarding', 'onSale', 'onMsgId']
+  for (const key of benign) {
+    expect(validateProp(key, 'x'), key).toBe(true)
+    expect(validateProp(`:${key}`, '"x"'), key).toBe(true)
+    expect(validateProp(':data', JSON.stringify({ [key]: 'x' })), key).toBe(true)
+    expect(validateProp(':items', JSON.stringify([{ nested: { [key]: 'x' } }])), key).toBe(true)
+  }
+
+  const handlers = ['onerror', 'onload', 'onClick', 'ononline', 'onwebkitanimationend', 'onmozfoo', 'onmozfullscreenchange', 'onclick.once', '.onerror', '@click.once', '@custom', 'v-on:custom', ':@click', 'V-ON:custom']
+  for (const key of handlers) {
+    expect(validateProp(key, 'alert(1)'), key).toBe(false)
+  }
+  for (const key of ['onerror', 'onClick', 'ononline', 'onwebkitanimationend', 'onmozfoo']) {
+    expect(validateProp(':data', JSON.stringify({ [key]: 'alert(1)' })), key).toBe(false)
+    expect(validateProp(':items', JSON.stringify([[{ [key]: 'alert(1)' }]])), key).toBe(false)
+  }
+
+  const { body } = await parseMarkdown(`\
+::comp{online="yes" :once='true' :data='{"onSale":true,"onboarding":{"onMsgId":1}}' onerror="alert(1)"}
+::
+
+::comp
+---
+only: true
+items:
+  - one: 1
+    onSale: false
+---
+::
+
+::comp
+---
+avatar:
+  onerror: alert(1)
+---
+::
+`)
+
+  expect((body.children[0] as MDCElement).props).toEqual({ 'online': 'yes', ':once': 'true', ':data': '{"onSale":true,"onboarding":{"onMsgId":1}}' })
+  expect((body.children[1] as MDCElement).props).toEqual({ ':only': 'true', ':items': '[{"one":1,"onSale":false}]' })
+  expect((body.children[2] as MDCElement).props).toEqual({})
+})
+
+it('should drop textContent at any depth', async () => {
+  expect(validateProp('textContent', 'x')).toBe(false)
+  expect(validateProp('.textContent', 'x')).toBe(false)
+  expect(validateProp(':textContent', '"x"')).toBe(false)
+  expect(validateProp(':avatar', '{"textContent":"x"}')).toBe(false)
+  expect(validateProp(':items', '[{"label":{"textContent":"x"}}]')).toBe(false)
+  expect(validateProp('v-bind', '{"textContent":"x"}')).toBe(false)
+
+  const { body } = await parseMarkdown(`\
+::comp
+---
+avatar:
+  src: /x.png
+  textContent: x
+---
+::
+`)
+
+  expect((body.children[0] as MDCElement).props).toEqual({})
+})
+
+it('should keep array and primitive `tag` values but drop component-like ones', () => {
+  expect(validateProp('tag', ['vue', 'nuxt'])).toBe(true)
+  expect(validateProp(':tag', '["vue","nuxt"]')).toBe(true)
+  expect(validateProp('tag', 'section')).toBe(true)
+  expect(validateProp(':tag', '42')).toBe(true)
+  expect(validateProp(':items', '[{"label":"a","tag":["vue","nuxt"]}]')).toBe(true)
+  expect(validateProp(':post', '{"tag":"news"}')).toBe(true)
+
+  expect(validateProp('tag', { template: 'x' })).toBe(false)
+  expect(validateProp('tag', { name: 'div' })).toBe(false)
+  expect(validateProp('tag', () => 'div')).toBe(false)
+  expect(validateProp(':tag', '{"name":"div"}')).toBe(false)
+  expect(validateProp(':items', '[{"tag":{"name":"div"}}]')).toBe(false)
+  // objects inside a `tag` array are still checked
+  expect(validateProp(':tag', '[{"template":"x"}]')).toBe(false)
+  expect(validateProp(':tag', '[{"onerror":"alert(1)"}]')).toBe(false)
+
+  for (const name of ['as', 'is']) {
+    expect(validateProp(name, 'section'), name).toBe(true)
+    expect(validateProp(`:${name}`, '["div"]'), name).toBe(false)
+    expect(validateProp(`:${name}`, '{"name":"div"}'), name).toBe(false)
+    expect(validateProp(`:${name}`, '42'), name).toBe(false)
+    expect(validateProp(name, 'script'), name).toBe(false)
+    expect(validateProp(':data', JSON.stringify({ [name]: ['div'] })), name).toBe(false)
+  }
 })
