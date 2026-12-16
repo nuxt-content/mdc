@@ -172,6 +172,16 @@ describe('ssr', async () => {
       expectSafe(await render('---\nbad:\n  src: x\n  onerror: alert(1)\n  innerHTML: "<b>x</b>"\nlinks:\n  - href: "javascript:alert(1)"\n---\n\n::spread-avatar{:avatar="bad" :items="links"}\n::'))
     })
 
+    it('drops nested textContent and keeps benign `on*` data keys', async () => {
+      const unsafe = await render(`::spread-avatar{:items='[{"href":"/docs","textContent":"replaced"}]'}\n::`)
+      expect(unsafe).toContain('class="spread-avatar"')
+      expect(unsafe).not.toContain('replaced')
+      expect(unsafe).not.toContain('href="/docs"')
+
+      const benign = await render(`::spread-avatar{:avatar='{"src":"/x.png","online":"yes","data-once":"1"}'}\n::`)
+      expect(benign).toMatch(/<img[^>]*src="\/x.png"[^>]*online="yes"/)
+    })
+
     it('keeps safe nested props', async () => {
       const inline = await render(`::spread-avatar{:avatar='{"src":"/x.png","alt":"ok"}' :items='[{"href":"/docs"}]'}\n::`)
       expect(inline).toMatch(/<img[^>]*src="\/x.png"[^>]*alt="ok"/)

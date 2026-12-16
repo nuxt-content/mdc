@@ -1,3 +1,5 @@
+import { eventNames } from './event-names'
+
 export const unsafeTags = [
   'object',
 ]
@@ -7,6 +9,7 @@ export const unsafeAttributes = [
   'formaction',
   'innerhtml',
   'outerhtml',
+  'textcontent',
 ]
 
 export const unsafeLinkPrefix = [
@@ -50,7 +53,7 @@ function isAnchorLinkAllowed(value: string) {
 }
 
 /**
- * Props whose value must be a string, as components use them to pick the element or component to render.
+ * Props components use to pick the element or component to render.
  */
 const componentSelectors = ['as', 'is', 'tag']
 
@@ -74,16 +77,36 @@ const componentOptionKeys = new Set(['template', 'render', 'ssrrender', 'setup',
 const vueInternalKeyPrefix = '__v_'
 
 /**
- * Whether `as` / `is` / `tag` holds something other than a string (`as` / `is`: other than a plain, safe tag name).
+ * Whether `as` / `is` holds something other than a plain, safe tag name, or `tag` holds a function or plain object
+ * (a component definition). `tag` is also a common data key (`tag: ['vue', 'nuxt']`), so arrays and primitives are kept.
  */
 function isSelectorViolation(name: string, value: unknown) {
   if (!componentSelectors.includes(name)) {
     return false
   }
-  if (typeof value !== 'string') {
-    return true
+  if (name === 'tag') {
+    return typeof value === 'function' || (typeof value === 'object' && value !== null && !Array.isArray(value))
   }
-  return (name === 'as' || name === 'is') && (!rxSafeSelectorName.test(value) || unsafeSelectorTags.has(value.toLowerCase()))
+  return value != null && (typeof value !== 'string' || !rxSafeSelectorName.test(value) || unsafeSelectorTags.has(value.toLowerCase()))
+}
+
+/**
+ * Vue event listener directives (`@click`, `v-on:custom`), after an optional binding prefix or force modifier.
+ * They never carry plain data, so they are blocked whatever the event name.
+ */
+const rxEventDirective = /^(?::|v-bind:|v-model:)?[.^]?(?:@|v-on:)/i
+
+/**
+ * Whether a normalized prop name is an `on<event>` handler for a DOM event (`onerror`, `onclick.once`) or a
+ * vendor-prefixed one (`onwebkit…`, `onmoz…`). Other `on*` names (`online`, `once`, `onSale`) are plain data.
+ */
+function isEventHandlerName(name: string): boolean {
+  if (!name.startsWith('on')) {
+    return false
+  }
+  const dot = name.indexOf('.')
+  const event = dot === -1 ? name.slice(2) : name.slice(2, dot)
+  return eventNames.has(event) || /^(?:webkit|moz)/.test(event)
 }
 
 /**
@@ -96,7 +119,7 @@ function isComponentKey(key: string) {
 
 /**
  * Whether a prop value could make Vue treat it as a component or VNode:
- * `as` / `is` / `tag` must be strings (`as` / `is` plain tag names), and no object at any depth may carry component options or Vue internal markers.
+ * `as` / `is` must be plain tag names, `tag` no plain object or function, and no object at any depth may carry component options or Vue internal markers.
  */
 export const isComponentPropViolation = (attribute: string, value: unknown) => {
   if (isSelectorViolation(normalizePropName(attribute), value)) {
@@ -185,7 +208,7 @@ function validatePropValue(attribute: string, value: any, seen: Set<object>): bo
     return false
   }
 
-  if (name.startsWith('on') || unsafeAttributes.includes(name)) {
+  if (rxEventDirective.test(attribute) || isEventHandlerName(name) || unsafeAttributes.includes(name)) {
     return false
   }
 

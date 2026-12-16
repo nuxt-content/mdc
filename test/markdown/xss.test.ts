@@ -227,7 +227,7 @@ it('should strip v-bind directive-form unsafe attributes from parsed HTML', asyn
 
 it('should drop bound props that could be used as a component', async () => {
   const { body } = await parseMarkdown(`\
-::comp{:as='{"template":"<b>x</b>"}' :is='["a"]' :tag='42' v-bind='{"as":{"template":"x"}}'}
+::comp{:as='{"template":"<b>x</b>"}' :is='["a"]' :tag='{"name":"div"}' v-bind='{"as":{"template":"x"}}'}
 ::
 
 ::comp{:icon='{"extends":{"template":"<b>x</b>"}}' :items='[{"render":"x"}]' v-bind:config='{"SETUP":1}' :options='{"mixins":[]}' :value='{"ssrRender":"x"}'}
@@ -504,4 +504,96 @@ it('should keep safe bound objects and arrays', async () => {
   const { body } = await parseMarkdown(`:prose-badge[b]{:avatar='{"src":"/x.png","alt":"ok"}'}\n`)
   const badge = body.children[0] as MDCElement
   expect(badge.props).toEqual({ ':avatar': '{"src":"/x.png","alt":"ok"}' })
+})
+
+it('should keep benign `on*` data keys and drop DOM event handlers', async () => {
+  const benign = ['online', 'once', 'only', 'one', 'onboarding', 'onSale', 'onMsgId']
+  for (const key of benign) {
+    expect(validateProp(key, 'x'), key).toBe(true)
+    expect(validateProp(`:${key}`, '"x"'), key).toBe(true)
+    expect(validateProp(':data', JSON.stringify({ [key]: 'x' })), key).toBe(true)
+    expect(validateProp(':items', JSON.stringify([{ nested: { [key]: 'x' } }])), key).toBe(true)
+  }
+
+  const handlers = ['onerror', 'onload', 'onClick', 'ononline', 'onwebkitanimationend', 'onmozfoo', 'onmozfullscreenchange', 'onclick.once', '.onerror', '@click.once', '@custom', 'v-on:custom', ':@click', 'V-ON:custom']
+  for (const key of handlers) {
+    expect(validateProp(key, 'alert(1)'), key).toBe(false)
+  }
+  for (const key of ['onerror', 'onClick', 'ononline', 'onwebkitanimationend', 'onmozfoo']) {
+    expect(validateProp(':data', JSON.stringify({ [key]: 'alert(1)' })), key).toBe(false)
+    expect(validateProp(':items', JSON.stringify([[{ [key]: 'alert(1)' }]])), key).toBe(false)
+  }
+
+  const { body } = await parseMarkdown(`\
+::comp{online="yes" :once='true' :data='{"onSale":true,"onboarding":{"onMsgId":1}}' onerror="alert(1)"}
+::
+
+::comp
+---
+only: true
+items:
+  - one: 1
+    onSale: false
+---
+::
+
+::comp
+---
+avatar:
+  onerror: alert(1)
+---
+::
+`)
+
+  expect((body.children[0] as MDCElement).props).toEqual({ 'online': 'yes', ':once': 'true', ':data': '{"onSale":true,"onboarding":{"onMsgId":1}}' })
+  expect((body.children[1] as MDCElement).props).toEqual({ ':only': 'true', ':items': '[{"one":1,"onSale":false}]' })
+  expect((body.children[2] as MDCElement).props).toEqual({})
+})
+
+it('should drop textContent at any depth', async () => {
+  expect(validateProp('textContent', 'x')).toBe(false)
+  expect(validateProp('.textContent', 'x')).toBe(false)
+  expect(validateProp(':textContent', '"x"')).toBe(false)
+  expect(validateProp(':avatar', '{"textContent":"x"}')).toBe(false)
+  expect(validateProp(':items', '[{"label":{"textContent":"x"}}]')).toBe(false)
+  expect(validateProp('v-bind', '{"textContent":"x"}')).toBe(false)
+
+  const { body } = await parseMarkdown(`\
+::comp
+---
+avatar:
+  src: /x.png
+  textContent: x
+---
+::
+`)
+
+  expect((body.children[0] as MDCElement).props).toEqual({})
+})
+
+it('should keep array and primitive `tag` values but drop component-like ones', () => {
+  expect(validateProp('tag', ['vue', 'nuxt'])).toBe(true)
+  expect(validateProp(':tag', '["vue","nuxt"]')).toBe(true)
+  expect(validateProp('tag', 'section')).toBe(true)
+  expect(validateProp(':tag', '42')).toBe(true)
+  expect(validateProp(':items', '[{"label":"a","tag":["vue","nuxt"]}]')).toBe(true)
+  expect(validateProp(':post', '{"tag":"news"}')).toBe(true)
+
+  expect(validateProp('tag', { template: 'x' })).toBe(false)
+  expect(validateProp('tag', { name: 'div' })).toBe(false)
+  expect(validateProp('tag', () => 'div')).toBe(false)
+  expect(validateProp(':tag', '{"name":"div"}')).toBe(false)
+  expect(validateProp(':items', '[{"tag":{"name":"div"}}]')).toBe(false)
+  // objects inside a `tag` array are still checked
+  expect(validateProp(':tag', '[{"template":"x"}]')).toBe(false)
+  expect(validateProp(':tag', '[{"onerror":"alert(1)"}]')).toBe(false)
+
+  for (const name of ['as', 'is']) {
+    expect(validateProp(name, 'section'), name).toBe(true)
+    expect(validateProp(`:${name}`, '["div"]'), name).toBe(false)
+    expect(validateProp(`:${name}`, '{"name":"div"}'), name).toBe(false)
+    expect(validateProp(`:${name}`, '42'), name).toBe(false)
+    expect(validateProp(name, 'script'), name).toBe(false)
+    expect(validateProp(':data', JSON.stringify({ [name]: ['div'] })), name).toBe(false)
+  }
 })
