@@ -597,3 +597,134 @@ it('should keep array and primitive `tag` values but drop component-like ones', 
     expect(validateProp(':data', JSON.stringify({ [name]: ['div'] })), name).toBe(false)
   }
 })
+
+it('should block the `protocol` DOM property in every form', () => {
+  const payloads: Array<[string, unknown]> = [
+    ['protocol', 'javascript'],
+    ['Protocol', 'javascript'],
+    [':protocol', '"javascript"'],
+    ['v-bind:protocol', 'javascript'],
+    ['v-model:protocol', 'javascript'],
+    ['.protocol', 'javascript'],
+    [':.protocol', '"javascript"'],
+    ['^protocol', 'javascript'],
+    ['v-bind', '{".protocol":"javascript"}'],
+    ['v-bind', '{"protocol":"javascript"}'],
+    [':link', '{"protocol":"javascript"}'],
+    [':items', '[{"link":{"protocol":"javascript"}}]'],
+    ['link', { protocol: 'javascript' }],
+    ['items', [{ protocol: 'javascript' }]],
+  ]
+
+  for (const [attribute, value] of payloads) {
+    expect(validateProp(attribute, value), `${attribute}=${JSON.stringify(value)}`).toBe(false)
+  }
+
+  expect(validateProps('a', { href: 'foo:alert(document.domain)', protocol: 'javascript' })).toEqual({ href: 'foo:alert(document.domain)' })
+})
+
+it('should block Vue .prop/^attr force modifiers on any prop', () => {
+  const payloads: Array<[string, unknown]> = [
+    ['.title', 'x'],
+    ['.foo', 'bar'],
+    [':.id', '"x"'],
+    ['v-bind:.class', 'x'],
+    ['v-model:.value', 'x'],
+    ['^title', 'x'],
+    [':^title', '"x"'],
+    ['v-bind', '{".title":"x"}'],
+    ['v-bind', '{"^title":"x"}'],
+    [':data', '{".title":"x"}'],
+  ]
+
+  for (const [attribute, value] of payloads) {
+    expect(validateProp(attribute, value), `${attribute}=${JSON.stringify(value)}`).toBe(false)
+  }
+
+  expect(validateProp('title', 'x')).toBe(true)
+  expect(validateProp(':id', '"x"')).toBe(true)
+  expect(validateProp('v-bind', '{"title":"x"}')).toBe(true)
+})
+
+it('should block javascript: URLs in SVG animation values', () => {
+  const payloads: Array<[string, unknown]> = [
+    ['values', 'javascript:alert(1)'],
+    ['values', 'https://example.com;javascript:alert(1)'],
+    ['values', 'https://example.com; javascript:alert(1) ;/docs'],
+    ['values', ['https://example.com', 'javascript:alert(1)']],
+    [':values', '"javascript:alert(1)"'],
+    [':values', '["/docs","javascript:alert(1)"]'],
+    ['v-bind:values', 'javascript:alert(1)'],
+    ['v-bind', '{"values":"javascript:alert(1)"}'],
+    ['to', 'javascript:alert(1)'],
+    [':to', '"javascript:alert(1)"'],
+    ['from', 'javascript:alert(1)'],
+    ['by', 'javascript:alert(1)'],
+    ['v-bind', '{"to":"javascript:alert(1)"}'],
+  ]
+
+  for (const [attribute, value] of payloads) {
+    expect(validateProp(attribute, value), `${attribute}=${JSON.stringify(value)}`).toBe(false)
+  }
+})
+
+it('should keep benign to/from/by/values props', () => {
+  expect(validateProp('to', '/docs')).toBe(true)
+  expect(validateProp('to', 'https://example.com')).toBe(true)
+  expect(validateProp('to', 'mailto:hi@example.com')).toBe(true)
+  expect(validateProp('to', { name: 'home' })).toBe(true)
+  expect(validateProp(':to', '{"name":"home","query":{"a":"1"}}')).toBe(true)
+  expect(validateProp('values', '0;1;0')).toBe(true)
+  expect(validateProp('values', '0;1')).toBe(true)
+  expect(validateProp('values', 'rotate(0);rotate(90)')).toBe(true)
+  expect(validateProp('values', 'red; blue')).toBe(true)
+  expect(validateProp(':values', '[0,1,0]')).toBe(true)
+  expect(validateProp('values', 'https://example.com;/docs')).toBe(true)
+  expect(validateProp('from', '0')).toBe(true)
+  expect(validateProp('by', '10')).toBe(true)
+})
+
+it('should strip the `protocol` / force-modifier PoC payloads from parsed markdown', async () => {
+  const payloads = [
+    `[my profile](<foo:alert(document.domain)>){v-bind='{".protocol":"javascript"}'}`,
+    `[my profile](<foo:alert(document.domain)>){protocol="javascript"}`,
+    `<a href="foo:alert(document.domain)" protocol="javascript">my profile</a>`,
+  ]
+
+  for (const md of payloads) {
+    const { body } = await parseMarkdown(md)
+    const p = body.children[0] as MDCElement
+    const a = p.children?.find((c): c is MDCElement => (c as MDCElement).tag === 'a') as MDCElement
+
+    expect(a, md).toBeDefined()
+    expect(a.props, md).toEqual({ href: 'foo:alert(document.domain)' })
+  }
+})
+
+it('should strip javascript: URLs from SVG <animate> / <set> in parsed markdown', async () => {
+  const payloads = [
+    `<svg><a><animate attributeName="href" values="javascript:alert(1)" /></a></svg>`,
+    `<svg><a><animate attributeName="href" values="/docs;javascript:alert(1)" /></a></svg>`,
+    `<svg><a><animate attributeName="href" :values='"javascript:alert(1)"' /></a></svg>`,
+    `<svg><a><animate attributeName="href" v-bind='{"values":"javascript:alert(1)"}' /></a></svg>`,
+    `<svg><a><set attributeName="href" to="javascript:alert(1)" /></a></svg>`,
+    `<svg><a><animate attributeName="href" from="javascript:alert(1)" /></a></svg>`,
+    `<svg><a><animate attributeName="href" by="javascript:alert(1)" /></a></svg>`,
+  ]
+
+  for (const md of payloads) {
+    const { body } = await parseMarkdown(md)
+    const svg = (body.children[0] as MDCElement).children?.find((c): c is MDCElement => (c as MDCElement).tag === 'svg') as MDCElement
+    const a = svg.children?.find((c): c is MDCElement => (c as MDCElement).tag === 'a') as MDCElement
+    const animation = a?.children?.find((c): c is MDCElement => ['animate', 'set'].includes((c as MDCElement).tag)) as MDCElement
+
+    expect(animation, md).toBeDefined()
+    expect(animation.props, md).toEqual({ attributeName: 'href' })
+  }
+
+  const { body } = await parseMarkdown(`<svg><circle><animate attributeName="opacity" values="0;1;0" /></circle></svg>`)
+  const svg = (body.children[0] as MDCElement).children?.find((c): c is MDCElement => (c as MDCElement).tag === 'svg') as MDCElement
+  const circle = svg.children?.find((c): c is MDCElement => (c as MDCElement).tag === 'circle') as MDCElement
+  const animate = circle.children?.find((c): c is MDCElement => (c as MDCElement).tag === 'animate') as MDCElement
+  expect(animate.props).toEqual({ attributeName: 'opacity', values: '0;1;0' })
+})

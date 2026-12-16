@@ -195,6 +195,42 @@ describe('ssr', async () => {
     })
   })
 
+  describe('anchor protocol and force-modifier props', () => {
+    const render = async (md: string) => {
+      const html = await $fetch<string>('/xss/root-component', { query: { md } })
+      return html.slice(html.indexOf('id="root-component"'), html.indexOf('<div id="teleports"'))
+    }
+
+    it('drops `protocol` / `.protocol` from links', async () => {
+      const payloads = [
+        `[my profile](<foo:alert(document.domain)>){v-bind='{".protocol":"javascript"}'}`,
+        `[my profile](<foo:alert(document.domain)>){protocol="javascript"}`,
+        `<a href="foo:alert(document.domain)" protocol="javascript">my profile</a>`,
+        `---\nlink:\n  .protocol: javascript\n  protocol: javascript\n---\n\n[my profile](<foo:alert(document.domain)>){v-bind="link"}`,
+      ]
+      for (const md of payloads) {
+        const html = await render(md)
+        expect(html, md).toContain('href="foo:alert(document.domain)"')
+        expect(html, md).not.toContain('protocol')
+        expect(html, md).not.toContain('javascript')
+      }
+    })
+  })
+
+  describe('SVG animation URLs', () => {
+    const render = async (md: string) => {
+      const html = await $fetch<string>('/xss/root-component', { query: { md } })
+      return html.slice(html.indexOf('id="root-component"'), html.indexOf('<div id="teleports"'))
+    }
+
+    it('drops javascript: URLs from <animate> / <set> inside a plain SVG link', async () => {
+      const html = await render(`---\nmdc:\n  components:\n    a: a\n---\n\n<svg><a><animate attributeName="href" values="javascript:alert(1)" /><set attributeName="href" to="javascript:alert(1)" /><text>click</text></a></svg>`)
+      expect(html).toContain('click')
+      expect(html).toContain('attributeName="href"')
+      expect(html).not.toContain('javascript')
+    })
+  })
+
   describe('props resolved from document data', () => {
     const render = async () => {
       const html = await $fetch<string>('/xss/resolved-props')
