@@ -12,7 +12,36 @@ export const unsafeAttributes = [
   'textcontent',
   // Setting `protocol` on an anchor with a non-special scheme (`foo:alert(1)`) rewrites its `href` to `javascript:`
   'protocol',
+  // Never a valid DOM attribute or Vue prop: assigning it on a props object changes its prototype
+  '__proto__',
 ]
+
+/**
+ * Path segments that reach an object's prototype. They are never valid in a path into document data (`v-model`, `:prop`).
+ */
+export const unsafePathKeys = new Set(['__proto__', 'constructor', 'prototype'])
+
+/**
+ * Whether `path` is a non-empty dot path (`user.name`) whose segments are all non-empty and none reaches a prototype.
+ */
+export function isSafeDataPath(path: unknown): path is string {
+  return typeof path === 'string'
+    && path.length > 0
+    && path.split('.').every(key => Boolean(key) && !unsafePathKeys.has(key.trim()))
+}
+
+const rxModelDirective = /^v-model/i
+
+/**
+ * Whether a `v-model` value is a plain string that doesn't reach a prototype through any of its `.`-separated segments.
+ * JSON literals (`"title"`) are allowed: only their segments are checked.
+ */
+function isModelValueSafe(value: unknown, decoded: unknown) {
+  if (typeof value !== 'string') {
+    return false
+  }
+  return [value, decoded].every(item => typeof item !== 'string' || item.split('.').every(key => !unsafePathKeys.has(key.trim())))
+}
 
 export const unsafeLinkPrefix = [
   'javascript:',
@@ -247,6 +276,12 @@ function validatePropValue(attribute: string, value: any, seen: Set<object>): bo
   }
 
   const name = normalizePropName(attribute)
+
+  // `v-model` writes into the document data at the given path, so it must never reach a prototype
+  if (rxModelDirective.test(attribute) && !isModelValueSafe(value, decoded)) {
+    return false
+  }
+
   if (isSelectorViolation(name, decoded)) {
     return false
   }

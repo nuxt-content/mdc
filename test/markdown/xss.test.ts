@@ -749,3 +749,73 @@ it('should strip javascript: URLs from SVG <animate> / <set> in parsed markdown'
   const animate = circle.children?.find((c): c is MDCElement => (c as MDCElement).tag === 'animate') as MDCElement
   expect(animate.props).toEqual({ attributeName: 'opacity', values: '0;1;0' })
 })
+
+it('should reject v-model paths that reach a prototype', () => {
+  const paths = [
+    '__proto__.innerHTML',
+    'constructor.prototype.innerHTML',
+    'prototype.innerHTML',
+    'a.__proto__.innerHTML',
+    'user.constructor.prototype.innerHTML',
+    'user.prototype',
+    '__proto__',
+    'constructor',
+  ]
+  const attributes = ['v-model', 'v-model:modelValue', 'v-model:title', 'v-model.trim', 'V-MODEL']
+
+  for (const attribute of attributes) {
+    for (const path of paths) {
+      expect(validateProp(attribute, path), `${attribute}="${path}"`).toBe(false)
+    }
+  }
+
+  // Non-string values can't be a path
+  expect(validateProp('v-model', true)).toBe(false)
+  expect(validateProp('v-bind', '{"v-model":"__proto__.innerHTML"}')).toBe(false)
+  expect(validateProp('v-bind', '{"v-model:foo":"constructor.prototype.innerHTML"}')).toBe(false)
+})
+
+it('should keep regular v-model paths', () => {
+  expect(validateProp('v-model', 'name')).toBe(true)
+  expect(validateProp('v-model', 'user.name')).toBe(true)
+  expect(validateProp('v-model:title', 'user.profile.title')).toBe(true)
+  expect(validateProp('v-model.trim', 'user.name')).toBe(true)
+  expect(validateProp('v-model', '"title"')).toBe(true)
+  expect(validateProp('v-model', '"javascript:alert(1)"')).toBe(true)
+  expect(validateProp('v-bind', '{"v-model":"user.name"}')).toBe(true)
+})
+
+it('should reject the __proto__ prop but keep prototype / constructor as plain prop names', () => {
+  expect(validateProp('__proto__', 'x')).toBe(false)
+  expect(validateProp(':__proto__', 'x')).toBe(false)
+  expect(validateProp('v-bind', '{"__proto__":{"innerHTML":"x"}}')).toBe(false)
+  expect(validateProp('prototype', 'x')).toBe(true)
+  expect(validateProp('constructor', 'x')).toBe(true)
+  expect(validateProp(':url', '"https://example.prototype.com"')).toBe(true)
+})
+
+it('should strip v-model with prototype paths from parsed markdown', async () => {
+  const findProps = (node: any): Record<string, any>[] => [
+    ...(node.tag && node.tag !== 'p' ? [node.props || {}] : []),
+    ...(node.children || []).flatMap(findProps),
+  ]
+  const payloads = [
+    `:input{type="checkbox" v-model="__proto__.innerHTML" value="<img src=x onerror=alert(document.domain)>"}`,
+    `:input{type="checkbox" v-model="constructor.prototype.innerHTML" value="<img src=x onerror=alert(document.domain)>"}`,
+    `:input{v-model="user.__proto__.innerHTML"}`,
+    `::my-input{v-model:foo="constructor.prototype.innerHTML"}\n::`,
+    `::my-input{v-model.trim="__proto__.innerHTML"}\n::`,
+  ]
+
+  for (const md of payloads) {
+    const { body } = await parseMarkdown(md)
+    const props = findProps(body)
+    expect(props.length, md).toBeGreaterThan(0)
+    for (const p of props) {
+      expect(Object.keys(p).filter(key => key.startsWith('v-model')), md).toEqual([])
+    }
+  }
+
+  const { body } = await parseMarkdown(`:input{v-model="user.name"}`)
+  expect(findProps(body).map(p => p['v-model'])).toEqual(['user.name'])
+})

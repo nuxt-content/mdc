@@ -8,7 +8,7 @@ import type { MDCElement, MDCNode, MDCRoot, MDCData, MDCRenderOptions } from '@n
 import htmlTags from '../parser/utils/html-tags-list'
 import { flatUnwrap, nodeTextContent } from '../utils/node'
 import { pick } from '../utils'
-import { isComponentPropViolation, validateProp, validateProps } from '../parser/utils/props'
+import { isComponentPropViolation, isSafeDataPath, unsafePathKeys, validateProp, validateProps } from '../parser/utils/props'
 
 type CreateElement = typeof h
 
@@ -130,14 +130,22 @@ export default defineComponent({
     await resolveContentComponents(props.body, { tags: tags.value })
 
     function updateRuntimeData(code: string, value: any) {
-      const lastIndex = code.split('.').length - 1
-      return code.split('.').reduce((o, k, i) => {
-        if (i == lastIndex && o) {
+      // Paths come from the document: never write through a prototype
+      if (!isSafeDataPath(code)) {
+        return
+      }
+      const keys = code.split('.')
+      const lastIndex = keys.length - 1
+      return keys.reduce((o: any, k, i) => {
+        if (!o || typeof o !== 'object') {
+          return void 0
+        }
+        if (i === lastIndex) {
           o[k] = value
           return o[k]
         }
-        return typeof o === 'object' ? o[k] : void 0
-      }, runtimeData)
+        return Object.prototype.hasOwnProperty.call(o, k) ? o[k] : void 0
+      }, runtimeData as any)
     }
 
     // `data.component` usually comes from frontmatter, so unlike the `tag` prop it is untrusted
@@ -324,7 +332,7 @@ function renderBinding(node: MDCElement, h: CreateElement, documentMeta: MDCData
   const splitter = /\.|\[(\d+)\]/
   const keys: string[] = node.props?.value.trim().split(splitter).filter(Boolean)
   const value = keys.reduce((data, key) => {
-    if (data && key in data) {
+    if (data && typeof data === 'object' && !unsafePathKeys.has(key) && Object.prototype.hasOwnProperty.call(data, key)) {
       if (typeof data[key] === 'function') {
         return data[key]()
       }
@@ -398,6 +406,13 @@ function propsToDataRxModel(key: string, value: any, data: any, documentMeta: MD
   // As of yet we don't resolve custom v-model field/event names from components
   const field = native ? 'value' : propName
   const event = native ? 'onInput' : `onUpdate:${propName}`
+
+  // The path is written to on input, so it must not reach a prototype (`__proto__.innerHTML`)
+  if (!isSafeDataPath(value)) {
+    console.warn(`[@nuxtjs/mdc] removing unsafe attribute: ${key}="${value}"`)
+    return data
+  }
+
   const resolved = evalInContext(value, documentMeta.runtimeData)
 
   // The field name comes from the document (`v-model:onerror`), so its resolved value must be re-validated.
@@ -424,7 +439,7 @@ function propsToDataVBind(_key: string, value: any, data: any, documentMeta: MDC
   // A resolved `v-bind` is spread as props, so only a plain object is accepted and every entry is re-validated
   if (val && typeof val === 'object' && !Array.isArray(val)) {
     for (const [key, item] of Object.entries(val)) {
-      if (validateProp(key, item)) {
+      if (key !== '__proto__' && validateProp(key, item)) {
         data[key] = item
       }
       else {
@@ -496,10 +511,19 @@ const resolveComponentInstance = (component: any) => {
  * Evaluate value in specific context
  */
 function evalInContext(code: string, context: any) {
-  // Retrive value from context
+  if (typeof code !== 'string') {
+    return code
+  }
+  // Retrive value from context: only own properties are resolved, never the prototype chain.
+  // Anything unresolved falls back to the literal (`:url='"https://example.prototype.com"'`).
   const result = code
     .split('.')
-    .reduce((o: any, k) => typeof o === 'object' ? o[k] : undefined, context)
+    .reduce((o: any, k) => {
+      if (!o || typeof o !== 'object' || unsafePathKeys.has(k) || !Object.prototype.hasOwnProperty.call(o, k)) {
+        return undefined
+      }
+      return o[k]
+    }, context)
 
   return typeof result === 'undefined' ? destr(code) : result
 }

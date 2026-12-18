@@ -266,4 +266,94 @@ describe('ssr', async () => {
       expect(html).toContain('xlink:href="/safe/path"')
     })
   })
+
+  describe('v-model paths', () => {
+    const slice = (html: string, id: string) => html.slice(html.indexOf(`id="${id}"`), html.indexOf('<div id="teleports"'))
+    const renderRaw = async (path: string) => slice(await $fetch<string>('/xss/model-path', { query: { path } }), 'model-path')
+    const renderMd = async (md: string) => slice(await $fetch<string>('/xss/root-component', { query: { md } }), 'root-component')
+
+    const unsafePaths = [
+      '__proto__.innerHTML',
+      'constructor.prototype.innerHTML',
+      'user.__proto__.innerHTML',
+      'user.constructor.prototype.innerHTML',
+    ]
+    // Plain keys, but inherited: nothing is ever written through them
+    const inheritedPaths = ['toString.polluted', 'user.toString.polluted']
+
+    it('never attaches a handler for a path reaching a prototype, nor pollutes Object.prototype', async () => {
+      for (const path of [...unsafePaths, ...inheritedPaths]) {
+        // The raw AST skips the parser: the renderer must reject the path itself
+        const html = await renderRaw(path)
+        expect(html, path).toContain('class="model-probe"')
+        if (unsafePaths.includes(path)) {
+          expect(html, path).toContain('data-has-handler="false"')
+        }
+        expect(html, path).toContain('data-polluted="false"')
+        expect(html, path).toContain('data-title="orig"')
+        expect(html, path).toContain('data-user-name="orig-name"')
+        expect(html, path).not.toContain('onerror')
+        expect(html, path).not.toContain('<img')
+      }
+
+      // The endpoint stays clean for the requests that follow
+      expect(await renderRaw('title')).toContain('data-polluted="false"')
+    })
+
+    it('strips unsafe paths from parsed markdown', async () => {
+      for (const path of [...unsafePaths, ...inheritedPaths]) {
+        const html = await renderMd(`::model-probe{v-model="${path}"}\n::\n\n::model-result\n::\n\n::div\n#title\nafter\n::`)
+        if (unsafePaths.includes(path)) {
+          expect(html, path).toContain('data-has-handler="false"')
+        }
+        expect(html, path).toContain('data-polluted="false"')
+        expect(html, path).not.toContain('onerror')
+      }
+    })
+
+    it('keeps v-model working for regular paths', async () => {
+      const title = await renderRaw('title')
+      expect(title).toContain('data-has-handler="true"')
+      expect(title).toContain('data-title="&lt;img src=x onerror=alert(document.domain)&gt;"')
+      expect(title).toContain('data-user-name="orig-name"')
+      expect(title).not.toContain('<img')
+
+      const name = await renderRaw('user.name')
+      expect(name).toContain('data-has-handler="true"')
+      expect(name).toContain('data-title="orig"')
+      expect(name).toContain('data-user-name="&lt;img src=x onerror=alert(document.domain)&gt;"')
+      expect(name).not.toContain('<img')
+
+      const parsed = await renderMd('---\ntitle: hi\n---\n\n::model-probe{v-model="title"}\n::')
+      expect(parsed).toContain('data-has-handler="true"')
+    })
+
+    it('does not resolve prototype properties in bindings, props and v-bind', async () => {
+      const md = [
+        '---',
+        'user:',
+        '  name: ok',
+        '---',
+        '',
+        '::model-result{:a="constructor.name" :b="__proto__" :url=\'"https://example.prototype.com"\'}',
+        '::',
+        '',
+        '::model-result{v-bind="constructor.prototype"}',
+        '::',
+        '',
+        '[{{ constructor.name }}][{{ __proto__.toString }}][{{ user.constructor.name }}][{{ user.name }}]',
+      ].join('\n')
+      const html = await renderMd(md)
+
+      // Unresolved paths fall back to the literal, never to the prototype's value
+      expect(html).toContain('data-a="constructor.name"')
+      expect(html).toContain('data-b="__proto__"')
+      expect(html).toContain('data-b-type="string"')
+      // JSON string literals that contain `.prototype.` keep working
+      expect(html).toContain('data-url="https://example.prototype.com"')
+      expect(html).toContain('[][][]<span>ok</span>')
+      expect(html).not.toContain('function')
+      expect(html).not.toContain('[object')
+    })
+  })
 })
