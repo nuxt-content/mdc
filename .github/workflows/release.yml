@@ -47,6 +47,7 @@ jobs:
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           prerelease: ${{ inputs.prerelease }}
+          title: 'chore: release v{version}'
 
   # release PR merged: tag it, cut a GitHub release, dispatch the publish run
   release:
