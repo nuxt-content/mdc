@@ -75,7 +75,12 @@ const cleanCSS = (css: string) => {
   const styles = css
     .split('}')
     .filter(s => Boolean(s.trim()))
-    .map(s => s.trim() + '}')
+    .map(s => s
+      .trim()
+      .replace(/: /g, ':')
+      .replace(/ \{/g, '{')
+      .replace(/,\s+/g, ',')
+      .replace(/;$/, '') + '}')
 
   return Array
     .from(new Set(styles))
