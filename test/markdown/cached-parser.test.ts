@@ -1,5 +1,8 @@
 import { expect, it } from 'vitest'
+import { createOnigurumaEngine } from '@shikijs/engine-oniguruma'
 import type { MDCNode } from '../../src/types'
+import { createShikiHighlighter } from '../../src/runtime/highlighter/shiki'
+import { rehypeHighlight } from '../../src/runtime/highlighter/rehype'
 import { parseMarkdown } from '../../src/runtime/parser'
 import { createCachedParser } from '../../src/runtime/parser/cached'
 
@@ -84,4 +87,62 @@ it('replaces the excerpt on a different input and clears it on truncation', asyn
 
   expect((await parse(md))?.excerpt).toStrictEqual((await parseFull(md)).excerpt)
   expect((await parse('New'))!.excerpt).toBeUndefined()
+})
+
+it.each([false, true])('matches a full parse while an unclosed marker is completed (keepComments: %j)', async (keepComments) => {
+  const parse = createCachedParser({ keepComments, highlight: false })
+  for (const md of [
+    'A\n\nB\n\n<!--more',
+    'A\n\nB\n\n<!--more details-->',
+    'A\n\nB\n\n<!--more details-->\n\nTail',
+    'A\n\nB\n\n<!--more details-->\n\nTail\n\n<!--more-->\n\nEnd',
+  ]) {
+    const { body, excerpt } = (await parse(md))!
+    const full = await parseMarkdown(md, { keepComments, keepPosition: true, highlight: false })
+
+    expect(body).toStrictEqual(full.body)
+    expect(excerpt).toStrictEqual(full.excerpt)
+  }
+})
+
+it.each([false, true])('matches a full parse when the marker is the last block (keepComments: %j)', async (keepComments) => {
+  const parse = createCachedParser({ keepComments, highlight: false })
+  for (const md of [
+    'A\n\nB\n\n<!--more',
+    'A\n\nB\n\n<!--more-->',
+    'A\n\nB\n\n<!--more-->\n\nTail',
+    'A\n\nB\n\n<!--more-->\n\nTail\n\n<!--more-->',
+    'A\n\nB\n\n<!--more-->\n\nTail\n\n<!--more-->\n\nEnd',
+  ]) {
+    const { body, excerpt } = (await parse(md))!
+    const full = await parseMarkdown(md, { keepComments, keepPosition: true, highlight: false })
+
+    expect(body).toStrictEqual(full.body)
+    expect(excerpt).toStrictEqual(full.excerpt)
+  }
+})
+
+it('offsets a highlighted code block with a positionless style node', async () => {
+  const highlight = {
+    theme: 'github-light',
+    highlighter: createShikiHighlighter({
+      langs: [import('@shikijs/langs/typescript')],
+      themes: [import('@shikijs/themes/github-light')],
+      options: {},
+      getMdcConfigs: async () => [],
+      engine: createOnigurumaEngine(import('shiki/wasm')),
+    }),
+  }
+  const rehype = { plugins: { highlight: { instance: rehypeHighlight } } }
+  const parse = createCachedParser({ highlight, rehype })
+  await parse('Intro\n\n> A')
+  const md = 'Intro\n\n> A\n\n```ts\nconst a = 1\n```\n\n<!--more-->\n\nBody'
+  const { body, excerpt } = (await parse(md))!
+  const full = await parseMarkdown(md, { keepPosition: true, highlight, rehype })
+
+  expect(body).toStrictEqual(full.body)
+  expect(excerpt).toStrictEqual(full.excerpt)
+  expect(excerpt!.children.at(-1)).toMatchObject({ tag: 'style' })
+  expect(excerpt!.children.at(-1)!.position).toBeUndefined()
+  expect(sourceSlices(md, [excerpt!.children[1]!])).toEqual(['> A', 'A', 'A'])
 })

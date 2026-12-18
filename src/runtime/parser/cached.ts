@@ -54,7 +54,7 @@ export function createCachedParser(parserOptions: MDCParseOptions) {
         lastParse = {
           ...result,
           body: merge(result.body),
-          excerpt: result.excerpt && (!previous.excerpt || excerptInTail) ? merge(result.excerpt) : previous.excerpt,
+          excerpt: !previous.excerpt || excerptInTail ? result.excerpt && merge(result.excerpt) : previous.excerpt,
         }
       }
       else {
