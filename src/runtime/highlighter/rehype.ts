@@ -3,13 +3,28 @@ import { visit } from 'unist-util-visit'
 import { toString } from 'hast-util-to-string'
 import type { RehypeHighlightOption } from '@nuxtjs/mdc'
 
+type HighlightElementData = Element['data'] & {
+  __mdcHighlightRuns?: number[]
+  __mdcHighlightStyleRun?: number
+}
+
+// Separately bundled highlighters must share both run IDs and style identities.
+const highlightStateKey = Symbol.for('mdc:highlightState')
+if (!Object.hasOwn(globalThis, highlightStateKey)) {
+  Object.defineProperty(globalThis, highlightStateKey, {
+    value: { nextRunId: 0, originalStyles: new WeakSet<object>() },
+    configurable: true,
+  })
+}
+const highlightState: { nextRunId: number, originalStyles: WeakSet<object> } = Reflect.get(globalThis, highlightStateKey)
+
 export default rehypeHighlight
 
 export function rehypeHighlight(opts: RehypeHighlightOption) {
   const options = opts
 
   return async (tree: Root) => {
-    const tasks: Promise<void>[] = []
+    const tasks: Promise<Element>[] = []
     const styles: string[] = []
     visit(
       tree,
@@ -52,6 +67,7 @@ export function rehypeHighlight(opts: RehypeHighlightOption) {
 
             if (style)
               styles.push(style)
+            return _node
           })
 
         tasks.push(task)
@@ -59,14 +75,23 @@ export function rehypeHighlight(opts: RehypeHighlightOption) {
     )
 
     if (tasks.length) {
-      await Promise.all(tasks)
+      const runId = ++highlightState.nextRunId
+      for (const node of await Promise.all(tasks)) {
+        const data: HighlightElementData = { ...node.data }
+        data.__mdcHighlightRuns = [...(data.__mdcHighlightRuns ?? []), runId]
+        node.data = data
+      }
 
-      tree.children.push({
+      const data: HighlightElementData = { __mdcHighlightStyleRun: runId }
+      const styleNode: Element = {
         type: 'element',
         tagName: 'style',
         children: [{ type: 'text', value: cleanCSS(styles.join('')) }],
         properties: {},
-      })
+        data,
+      }
+      highlightState.originalStyles.add(styleNode)
+      tree.children.push(styleNode)
     }
   }
 }
