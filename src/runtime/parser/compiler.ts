@@ -1,22 +1,29 @@
 import { toString } from 'hast-util-to-string'
 import Slugger from 'github-slugger'
-import type { RootContent, Root, MDCNode, MDCParseOptions, MDCRoot, NodePosition } from '@nuxtjs/mdc'
+import type { RootContent, Root, MDCElement, MDCNode, MDCParseOptions, MDCRoot, NodePosition } from '@nuxtjs/mdc'
+import { nodeTextContent } from '../utils/node'
 import { validateProps } from './utils/props'
 
 export function compileHast(this: any, options: MDCParseOptions = {}) {
   // Create new slugger for each Tree to generate
   const slugs = new Slugger()
 
-  function compileToJSON(node: Root, parent?: Root | RootContent): MDCRoot
-  function compileToJSON(node: RootContent, parent?: Root | RootContent): MDCNode
-  function compileToJSON(node: Root | RootContent, parent?: Root | RootContent): MDCNode | MDCRoot | null {
-    if (node.type === 'root') {
-      return {
-        type: 'root',
-        children: node.children.map(child => compileToJSON(child, node)).filter(Boolean),
+  function compileRoot(root: Root, highlightStyles?: Map<RootContent, MDCElement>): MDCRoot {
+    const children: MDCNode[] = []
+    for (const node of root.children) {
+      const child = compileToJSON(node, root)
+      if (!child) {
+        continue
       }
+      if (child.type === 'element' && child.tag === 'style' && typeof node.data?.__mdcHighlightStyleRun === 'number') {
+        highlightStyles?.set(node, child)
+      }
+      children.push(child)
     }
+    return { type: 'root', children }
+  }
 
+  function compileToJSON(node: RootContent, parent: Root | RootContent): MDCNode | null {
     const startOffset = node.position?.start?.offset
     const endOffset = node.position?.end?.offset
     const position: NodePosition | undefined = (
@@ -109,23 +116,45 @@ export function compileHast(this: any, options: MDCParseOptions = {}) {
   }
 
   this.Compiler = (tree: Root) => {
-    const body = compileToJSON(tree)
+    const highlightStyles = new Map<RootContent, MDCElement>()
+    const body = compileRoot(tree, highlightStyles)
 
     let excerpt = undefined
     const excerptIndex = tree.children.findIndex(node => node.type === 'comment' && node.value?.trim() === 'more')
     if (excerptIndex !== -1) {
-      excerpt = compileToJSON({
-        type: 'root',
-        children: tree.children.slice(0, excerptIndex),
-      })
+      const excerptNodes = tree.children.slice(0, excerptIndex)
+      const excerptHighlightRuns = collectHighlightRuns(excerptNodes)
+      excerpt = compileRoot({ type: 'root', children: excerptNodes })
 
-      // Include styles if excerpt contains code block
-      if (excerpt.children.find(node => node.type === 'element' && node.tag === 'pre')) {
-        const lastChild = body.children[body.children.length - 1]
-        if (lastChild && lastChild.type === 'element' && lastChild.tag === 'style') {
-          excerpt.children.push(lastChild)
+      const originalStyles: WeakSet<object> | undefined = Reflect.get(globalThis, Symbol.for('mdc:highlightState'))?.originalStyles
+      const originalRuns = new Set<number>()
+      const styles = new Map<number, MDCElement>()
+      for (const node of tree.children.slice(excerptIndex + 1)) {
+        const style = highlightStyles.get(node)
+        const runId = node.data?.__mdcHighlightStyleRun
+        if (!style || typeof runId !== 'number' || !excerptHighlightRuns.has(runId)) {
+          continue
+        }
+        // Prefer the original over a plugin's copy, preserving the order of the selected nodes.
+        const isOriginal = originalStyles?.has(node)
+        if (styles.has(runId)) {
+          if (originalRuns.has(runId) || !isOriginal) continue
+          styles.delete(runId)
+        }
+        styles.set(runId, style)
+        if (isOriginal) originalRuns.add(runId)
+      }
+      // A copy with different CSS or attributes (e.g. media="print") cannot replace the original.
+      for (const node of excerptNodes) {
+        const style = highlightStyles.get(node)
+        const runId = node.data?.__mdcHighlightStyleRun
+        if (!style || typeof runId !== 'number') continue
+        const selected = styles.get(runId)
+        if (selected && (originalStyles?.has(node) || sameStyle(style, selected))) {
+          styles.delete(runId)
         }
       }
+      excerpt.children.push(...styles.values())
     }
 
     // Top level text nodes are not allowed
@@ -136,4 +165,37 @@ export function compileHast(this: any, options: MDCParseOptions = {}) {
       excerpt,
     }
   }
+}
+
+function collectHighlightRuns(nodes: RootContent[], runs = new Set<number>()) {
+  for (const node of nodes) {
+    if (node.type !== 'element') {
+      continue
+    }
+    const ids = node.data?.__mdcHighlightRuns
+    if (Array.isArray(ids)) {
+      for (const id of ids) runs.add(id)
+    }
+    const children = node.tagName === 'template' && node.content?.children.length ? node.content.children : node.children
+    if (Array.isArray(children)) collectHighlightRuns(children, runs)
+  }
+  return runs
+}
+
+function sameStyle(a: MDCElement, b: MDCElement) {
+  const left = a.props ?? {}
+  const right = b.props ?? {}
+  const keys = Object.keys(left)
+  if (keys.length !== Object.keys(right).length) return false
+
+  for (const key of keys) {
+    if (!Object.hasOwn(right, key)) return false
+    const x = left[key]
+    const y = right[key]
+    if (x === y) continue
+    if (!Array.isArray(x) || !Array.isArray(y) || x.length !== y.length || x.some((item, i) => item !== y[i])) {
+      return false
+    }
+  }
+  return nodeTextContent(a) === nodeTextContent(b)
 }
