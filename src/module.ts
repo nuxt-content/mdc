@@ -234,7 +234,7 @@ export default defineNuxtModule<ModuleOptions>({
         'unist-util-visit', // from runtime/highlighter/rehype.ts
         'unified', // deps by all the plugins
         'debug', // deps by many libraries but it's not an ESM
-        'extend', // transitive dep of unified, CJS-only
+        'unified > extend', // CJS-only dependency of unified
       ]
       const exclude = [
         '@nuxtjs/mdc', // package itself, it's a build time module
@@ -244,9 +244,12 @@ export default defineNuxtModule<ModuleOptions>({
       config.optimizeDeps.include ||= []
 
       for (const pkg of include) {
-        if (!config.optimizeDeps.include.includes(pkg)) {
-          config.optimizeDeps.include.push('@nuxtjs/mdc > ' + pkg)
+        const nested = '@nuxtjs/mdc > ' + pkg
+        // A shorter nested chain can resolve a different copy in the app.
+        if (config.optimizeDeps.include.includes(nested) || (!pkg.includes('>') && config.optimizeDeps.include.includes(pkg))) {
+          continue
         }
+        config.optimizeDeps.include.push(nested)
       }
 
       for (const pkg of exclude) {
