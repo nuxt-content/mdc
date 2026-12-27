@@ -250,6 +250,30 @@ describe('ssr', async () => {
     })
   })
 
+  describe('boolean `download` attribute', () => {
+    const render = async (md: string) => {
+      const html = await $fetch<string>('/xss/root-component', { query: { md } })
+      return html.slice(html.indexOf('id="root-component"'), html.indexOf('<div id="teleports"'))
+    }
+
+    it('does not turn a `download` without a value into the file name `true`', async () => {
+      const payloads = [
+        '[sample](/sample.pdf){download}',
+        '[sample](/sample.pdf){:download="true"}',
+        '<a href="/sample.pdf" download>sample</a>',
+      ]
+      for (const md of payloads) {
+        const html = await render(md)
+        expect(html, md).toMatch(/<a[^>]* download(?:=""|[ >])/)
+        expect(html, md).not.toContain('download="true"')
+      }
+    })
+
+    it('keeps a `download` file name', async () => {
+      expect(await render('[sample](/sample.pdf){download="report.pdf"}')).toContain('download="report.pdf"')
+    })
+  })
+
   describe('props resolved from document data', () => {
     const render = async () => {
       const html = await $fetch<string>('/xss/resolved-props')
