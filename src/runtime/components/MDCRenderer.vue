@@ -393,6 +393,11 @@ function propsToData(node: MDCElement, documentMeta: MDCData) {
     return data
   }, {} as any)
 
+  // Vue renders `true` as `download="true"`, which browsers take as the file name
+  if ((tag === 'a' || tag === 'area') && data.download === true) {
+    data.download = ''
+  }
+
   // Never hand a component a value it could treat as a component definition, whatever the binding resolved to
   return Object.fromEntries(Object.entries(data).filter(([key, value]) => !isComponentPropViolation(key, value)))
 }
