@@ -13,4 +13,16 @@ describe('stringify unordered list (ul)', () => {
     const result = await stringifyMarkdown(body)
     expect(result).toBe(md)
   })
+
+  test('should keep the space after inline elements in front of a nested list', async () => {
+    const md = [
+      '- **bold** text',
+      '  - [link](/a) text',
+      '    - `code` text',
+      '',
+    ].join('\n')
+    const { body } = await parseMarkdown(md)
+    const result = await stringifyMarkdown(body)
+    expect(result).toBe(md)
+  })
 })

@@ -220,7 +220,7 @@ const mdcRemarkHandlers: Record<string, (state: State, node: Parents, parent: Pa
       const paragraph = result.children[0]!
       const lastChild = paragraph.children[paragraph.children.length - 1] as Text
       if (lastChild?.type === 'text' && lastChild.value?.endsWith('\n')) {
-        lastChild.value = lastChild.value.trim()
+        lastChild.value = lastChild.value.trimEnd()
       }
     }
 
